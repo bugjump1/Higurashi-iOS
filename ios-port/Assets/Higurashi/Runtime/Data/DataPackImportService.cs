@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
+using Higurashi.IOS.Compatibility;
 using Higurashi.IOS.Data;
 using UnityEngine;
 
