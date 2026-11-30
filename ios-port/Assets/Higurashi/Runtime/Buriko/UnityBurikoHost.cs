@@ -3578,6 +3578,10 @@ namespace Higurashi.IOS.Runtime.Buriko
                 layer.TextureName = textureName;
                 // Move 系入口在 PC 上不受 MODSkipImage 守卫：来源改为不受守卫。
                 layer.GuardConsoleCg = false;
+                // Replacing the texture invalidates any previous ModDrawCharacter lip-sync base.
+                layer.LipSyncBaseName = string.Empty;
+                layer.LipSyncRestName = string.Empty;
+                layer.LipSyncFrame = 0;
                 layer.Texture = LoadSpriteTexture(textureName, memory);
             }
         }
@@ -3605,10 +3609,15 @@ namespace Higurashi.IOS.Runtime.Buriko
                 previous.Alpha,
                 duration);
             var changed = _layers[id];
-            changed.CharacterId = previous.CharacterId;
-            changed.LipSyncBaseName = previous.LipSyncBaseName;
-            changed.LipSyncRestName = previous.LipSyncRestName;
-            changed.LipSyncFrame = previous.LipSyncFrame;
+            // ChangeBustshot switches to a static sprite (and in EP08 _mats_015
+            // even swaps characters on the same layer). Never copy the previous
+            // sprite's lip-sync base name, or UpdateLipSync will revert the face.
+            if (previous.UsesRyukishiXRemap &&
+                RyukishiSpritePlacementPolicy.IsSpriteOrPortraitPath(textureName))
+            {
+                changed.UsesRyukishiXRemap = true;
+                changed.UnremappedX = previous.UnremappedX;
+            }
         }
 
         private void DrawFixedSizeSprite(
@@ -4440,6 +4449,8 @@ namespace Higurashi.IOS.Runtime.Buriko
             _filmEffectDuration = 0f;
             _filmAppliesToFace = true;
             _messageSpeedOverride = -1;
+            _windowBackgroundName = string.Empty;
+            _windowBackgroundTexture = null;
             ResetEnlargeImmediate();
             _shakeDuration = 0f;
             _windowShakeDuration = 0f;
