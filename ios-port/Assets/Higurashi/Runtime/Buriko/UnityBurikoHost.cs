@@ -5690,10 +5690,27 @@ namespace Higurashi.IOS.Runtime.Buriko
                 }
             }
 
-            var channels = new List<int>(_bgmState.Keys);
-            for (var i = 0; i < channels.Count; i++)
+            var bgmPrefix = RuntimeAudioKind.Bgm + ":";
+            var channels = new HashSet<int>(_bgmState.Keys);
+            foreach (var key in _sources.Keys)
             {
-                var channel = channels[i];
+                if (key.StartsWith(bgmPrefix, StringComparison.Ordinal) &&
+                    int.TryParse(key.Substring(bgmPrefix.Length), out var sourceChannel))
+                {
+                    channels.Add(sourceChannel);
+                }
+            }
+            foreach (var key in _pendingGenerations.Keys)
+            {
+                if (key.StartsWith(bgmPrefix, StringComparison.Ordinal) &&
+                    int.TryParse(key.Substring(bgmPrefix.Length), out var pendingChannel))
+                {
+                    channels.Add(pendingChannel);
+                }
+            }
+
+            foreach (var channel in channels)
+            {
                 if (!desired.TryGetValue(channel, out var target) ||
                     !_bgmState.TryGetValue(channel, out var current) ||
                     !string.Equals(current.Filename, target.Filename,
@@ -5814,10 +5831,12 @@ namespace Higurashi.IOS.Runtime.Buriko
             var key = Key(kind, channel);
             var generation = NextGeneration(key);
             _pendingGenerations[key] = generation;
-            StartCoroutine(LoadAndPlay(key, generation, path, volume, loop));
+            StartCoroutine(LoadAndPlay(kind, channel, key, generation, path, volume, loop));
         }
 
         private IEnumerator LoadAndPlay(
+            RuntimeAudioKind kind,
+            int channel,
             string key,
             int generation,
             string path,
@@ -5848,8 +5867,12 @@ namespace Higurashi.IOS.Runtime.Buriko
                 {
                     Destroy(source.clip);
                 }
+                var effectiveVolume = kind == RuntimeAudioKind.Bgm &&
+                    _bgmState.TryGetValue(channel, out var bgmState)
+                    ? bgmState.Volume * _bgmMasterVolume
+                    : volume;
                 source.clip = clip;
-                source.volume = Mathf.Clamp01(volume);
+                source.volume = Mathf.Clamp01(effectiveVolume);
                 source.loop = loop;
                 source.Play();
             }

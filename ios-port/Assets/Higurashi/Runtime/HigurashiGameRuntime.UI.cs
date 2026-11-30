@@ -2345,9 +2345,14 @@ namespace Higurashi.IOS.Runtime
                 totalChoicesHeight += choiceHeights[i];
             }
             var totalHeight = totalChoicesHeight + Mathf.Max(0, _host.Choices.Count - 1) * 10f * scale;
-            var promptHeight = Mathf.Max(96f * scale,
+            var verticalMargin = 12f * scale;
+            var maxPromptHeight = Mathf.Max(48f * scale,
+                safe.height - totalHeight - verticalMargin * 2f);
+            var desiredPromptHeight = Mathf.Max(96f * scale,
                 _panelTitleStyle.CalcHeight(new GUIContent(_host.Dialogue), width));
-            var y = safe.y + (safe.height - totalHeight - promptHeight) * 0.5f;
+            var promptHeight = Mathf.Min(desiredPromptHeight, maxPromptHeight);
+            var y = Mathf.Max(safe.y + verticalMargin,
+                safe.y + (safe.height - totalHeight - promptHeight) * 0.5f);
             var promptRect = new Rect(x, y, width, promptHeight);
             GUI.Label(promptRect, _host.Dialogue,
                 FitWrappedLabelStyle(_panelTitleStyle, _host.Dialogue, promptRect, 16));
