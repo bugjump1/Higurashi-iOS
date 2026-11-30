@@ -28,6 +28,30 @@ namespace Higurashi.IOS.Buriko
         public IReadOnlyList<int> LineOffsets { get; }
         public byte[] Data { get; }
 
+        public string ResolveSectionAtPosition(long position)
+        {
+            string bestName = null;
+            var bestOffset = -1;
+            foreach (var pair in Blocks)
+            {
+                if (pair.Value <= position &&
+                    (pair.Value > bestOffset ||
+                     (pair.Value == bestOffset &&
+                      string.Equals(pair.Key, "main", StringComparison.Ordinal))))
+                {
+                    bestOffset = pair.Value;
+                    bestName = pair.Key;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(bestName))
+            {
+                return bestName;
+            }
+
+            return Blocks.ContainsKey("main") ? "main" : string.Empty;
+        }
+
         public static CompiledScriptContainer Read(Stream stream)
         {
             if (stream == null || !stream.CanRead)

@@ -19,11 +19,85 @@ namespace Higurashi.IOS.Buriko
             SetLocalFlag("LTextColor", 0xFFFFFF);
         }
 
+        private static readonly string[] MonotonicGlobalFlags =
+        {
+            "GFlag_GameClear",
+            "GFlag_FirstPlay",
+            "GHighestChapter",
+            "GTotalTips",
+            "GOnikakushiDay",
+            "GWatanagashiDay",
+            "GTatarigoroshiDay",
+            "GHimatsubushiDay",
+            "redbox",
+            "bluebox"
+        };
+
+        private static readonly string[] SessionFallbackGlobalFlags =
+        {
+            "GMOD_SETTING_LOADER",
+            "GAltBGMflowMaxNum",
+            "GAltSEflowMaxNum",
+            "GCensorMaxNum",
+            "GEffectExtendMaxNum",
+            "GADVMode",
+            "GLinemodeSp"
+        };
+
         public int GetGlobalFlag(string name) => GetFlag(_globalFlags, name);
         public int GetLocalFlag(string name) => GetFlag(_localFlags, name);
         public bool HasGlobalFlag(string name) => _globalFlags.ContainsKey(name);
         public void SetGlobalFlag(string name, int value) => _globalFlags[name] = value;
         public void SetLocalFlag(string name, int value) => _localFlags[name] = value;
+
+        public IReadOnlyDictionary<string, int> CopyGlobalFlags()
+        {
+            return new Dictionary<string, int>(_globalFlags, StringComparer.Ordinal);
+        }
+
+        // PC stores globalFlags independently in global.dat, so loading an older
+        // save or rewinding a checkpoint never regresses cross-run unlocks or
+        // discovery flags (e.g. EP04 hima_tips_09 redbox/bluebox, GHighestChapter,
+        // GFlag_GameClear) or drops init capability flags. On iOS there is no
+        // separate global.dat, so we keep newer values from a loaded save while
+        // preventing regressions against the live session.
+        public void MergeSessionGlobalFlags(IReadOnlyDictionary<string, int> previousGlobals)
+        {
+            if (previousGlobals == null || previousGlobals.Count == 0)
+            {
+                return;
+            }
+
+            for (var i = 0; i < MonotonicGlobalFlags.Length; i++)
+            {
+                var name = MonotonicGlobalFlags[i];
+                if (previousGlobals.TryGetValue(name, out var previousValue))
+                {
+                    var currentValue = GetGlobalFlag(name);
+                    if (previousValue > currentValue)
+                    {
+                        _globalFlags[name] = previousValue;
+                    }
+                }
+            }
+
+            for (var i = 0; i < SessionFallbackGlobalFlags.Length; i++)
+            {
+                var name = SessionFallbackGlobalFlags[i];
+                if (!_globalFlags.ContainsKey(name) &&
+                    previousGlobals.TryGetValue(name, out var previousValue))
+                {
+                    _globalFlags[name] = previousValue;
+                }
+            }
+
+            if (previousGlobals.TryGetValue("GVideoOpening", out var previousOpening) &&
+                previousOpening > 0 &&
+                GetGlobalFlag("GVideoOpening") <= 0)
+            {
+                _globalFlags["GVideoOpening"] = previousOpening;
+            }
+        }
 
         // Matches PC StateTitle -> BurikoMemory.ResetFlags(): clears all per-run
         // local flags while preserving global flags (e.g. GFlag_GameClear, TIPS,

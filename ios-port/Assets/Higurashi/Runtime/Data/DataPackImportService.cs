@@ -164,13 +164,18 @@ namespace Higurashi.IOS.Runtime.Data
             }
 
             var installPath = GetInstallPath(persistentDataPath);
-            Task.Run(() => ImportWorker(packPath, installPath, deleteSourceWhenFinished));
+            // Capture chapter profile on the main thread because
+            // HigurashiActiveChapter.Profile reads Unity's main-thread-only
+            // Application.productName.
+            var profile = HigurashiActiveChapter.Profile;
+            Task.Run(() => ImportWorker(packPath, installPath, profile, deleteSourceWhenFinished));
             return true;
         }
 
         private void ImportWorker(
             string packPath,
             string installPath,
+            HigurashiChapterProfile profile,
             bool deleteSourceWhenFinished)
         {
             var stagingPath = installPath + ".staging";
@@ -178,7 +183,7 @@ namespace Higurashi.IOS.Runtime.Data
 
             try
             {
-                ValidateArchiveFingerprint(packPath);
+                ValidateArchiveFingerprint(packPath, profile);
 
                 DataPackManifest manifest;
                 string manifestJson;
@@ -193,7 +198,7 @@ namespace Higurashi.IOS.Runtime.Data
                 }
 
                 manifest = JsonUtility.FromJson<DataPackManifest>(manifestJson);
-                ValidateManifest(manifest);
+                ValidateManifest(manifest, profile);
 
                 DeleteDirectoryIfPresent(stagingPath);
                 Directory.CreateDirectory(stagingPath);
@@ -281,7 +286,7 @@ namespace Higurashi.IOS.Runtime.Data
             }
             catch (Exception exception)
             {
-                DeleteDirectoryIfPresent(stagingPath);
+                TryDeleteDirectoryIfPresent(stagingPath);
                 SetFinished("导入失败：" + exception.Message);
             }
             finally
@@ -293,9 +298,8 @@ namespace Higurashi.IOS.Runtime.Data
             }
         }
 
-        private void ValidateArchiveFingerprint(string packPath)
+        private void ValidateArchiveFingerprint(string packPath, HigurashiChapterProfile profile)
         {
-            var profile = HigurashiActiveChapter.Profile;
             var fileInfo = new FileInfo(packPath);
             if (fileInfo.Length != profile.ExpectedDataPackSize)
             {
@@ -368,7 +372,9 @@ namespace Higurashi.IOS.Runtime.Data
             return result;
         }
 
-        private static void ValidateManifest(DataPackManifest manifest)
+        private static void ValidateManifest(
+            DataPackManifest manifest,
+            HigurashiChapterProfile profile)
         {
             if (manifest == null)
             {
@@ -380,7 +386,6 @@ namespace Higurashi.IOS.Runtime.Data
                 throw new InvalidDataException("Unsupported data-pack format.");
             }
 
-            var profile = HigurashiActiveChapter.Profile;
             if (!string.Equals(manifest.gameId, profile.GameId, StringComparison.Ordinal))
             {
                 throw new InvalidDataException(
@@ -456,6 +461,18 @@ namespace Higurashi.IOS.Runtime.Data
             if (Directory.Exists(path))
             {
                 Directory.Delete(path, true);
+            }
+        }
+
+        private static void TryDeleteDirectoryIfPresent(string path)
+        {
+            try
+            {
+                DeleteDirectoryIfPresent(path);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("Unable to remove temporary staging directory: " + exception.Message);
             }
         }
 

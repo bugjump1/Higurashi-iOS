@@ -2888,7 +2888,10 @@ namespace Higurashi.IOS.Runtime
         private static bool IsImportFailure(string status)
         {
             return ContainsImportText(status, "导入失败") ||
-                   ContainsImportText(status, "未找到所选数据包");
+                   ContainsImportText(status, "未找到所选数据包") ||
+                   ContainsImportText(status, "复制数据包失败") ||
+                   ContainsImportText(status, "无法打开 iOS 文件选择器") ||
+                   ContainsImportText(status, "没有选中数据包");
         }
 
         private static bool ContainsImportText(string value, string expected)

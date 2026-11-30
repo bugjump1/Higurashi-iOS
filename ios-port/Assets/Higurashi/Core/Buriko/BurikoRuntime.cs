@@ -325,7 +325,8 @@ namespace Higurashi.IOS.Buriko
                 throw new ArgumentException("A section name is required.", nameof(sectionName));
             }
 
-            _callStack.Clear();
+            ClearCallStack();
+            Memory.ResetScope();
             _current.JumpToBlock(sectionName);
             BlockReason = BurikoBlockReason.None;
             _remainingWaitMilliseconds = 0;
@@ -489,8 +490,17 @@ namespace Higurashi.IOS.Buriko
                     Memory.SetLocalFlag("__CanSkip", arguments[0].AsBool(Memory) ? 1 : 0);
                     return BurikoValue.Null;
                 case 13:
+                {
                     Memory.SetLocalFlag("__CanSave", arguments[0].AsBool(Memory) ? 1 : 0);
-                    return BurikoValue.Null;
+                    var saveResponse = _host.Execute(
+                        new BurikoOperationInvocation(specification, arguments),
+                        Memory);
+                    if (saveResponse.BlockReason != BurikoBlockReason.None)
+                    {
+                        BlockReason = saveResponse.BlockReason;
+                    }
+                    return saveResponse.ReturnValue;
+                }
                 case 14:
                     Memory.SetLocalFlag("__CanInput", arguments[0].AsBool(Memory) ? 1 : 0);
                     return BurikoValue.Null;
@@ -498,7 +508,7 @@ namespace Higurashi.IOS.Buriko
                     Return();
                     return BurikoValue.Null;
                 case 162:
-                    JumpSection(arguments[0].AsString(Memory));
+                    ShiftSection(arguments[0].AsString(Memory));
                     return BurikoValue.Null;
                 case 166:
                     JumpScript(arguments[0].AsString(Memory), arguments[1].AsString(Memory));
@@ -573,14 +583,30 @@ namespace Higurashi.IOS.Buriko
 
         private void JumpScript(string name, string block)
         {
-            _callStack.Clear();
+            ClearCallStack();
             Memory.ResetScope();
+            _current?.Dispose();
             _current = CreateFrame(name, block);
         }
 
         private void JumpSection(string block)
         {
+            ClearCallStack();
+            Memory.ResetScope();
             _current.JumpToBlock(block);
+        }
+
+        private void ShiftSection(string block)
+        {
+            _current.JumpToBlock(block);
+        }
+
+        private void ClearCallStack()
+        {
+            while (_callStack.Count > 0)
+            {
+                _callStack.Pop().Dispose();
+            }
         }
 
         private void Return()
@@ -607,7 +633,9 @@ namespace Higurashi.IOS.Buriko
 
         private ScriptFrame CreateFrame(BurikoFrameSnapshot snapshot)
         {
-            var frame = CreateFrame(snapshot.ScriptName, "main");
+            var normalized = Path.GetFileNameWithoutExtension(snapshot.ScriptName).ToLowerInvariant();
+            var container = _scripts.Load(normalized);
+            var frame = new ScriptFrame(normalized, container);
             if (snapshot.Position < 0 || snapshot.Position > frame.Reader.BaseStream.Length)
             {
                 frame.Dispose();
@@ -616,6 +644,7 @@ namespace Higurashi.IOS.Buriko
 
             frame.Reader.BaseStream.Position = snapshot.Position;
             frame.LineNumber = snapshot.LineNumber;
+            frame.SectionName = container.ResolveSectionAtPosition(snapshot.Position);
             return frame;
         }
 
@@ -678,7 +707,7 @@ namespace Higurashi.IOS.Buriko
             }
 
             public string Name { get; }
-            public string SectionName { get; private set; }
+            public string SectionName { get; set; }
             public CompiledScriptContainer Container { get; }
             public BinaryReader Reader { get; }
             public int LineNumber { get; set; }

@@ -19,6 +19,8 @@ namespace Higurashi.IOS.Input
         private bool _trackingThreeFingerGesture;
         private bool _waitingForThreeFingerRelease;
         private bool _fastStopArmed;
+        private bool _suppressSinglePointerUntilAllReleased;
+        private bool _multiTouchCandidateExpired;
         private double _multiTouchCandidateStartedAt = -1;
         private float _threeFingerStartX;
         private float _threeFingerStartY;
@@ -88,15 +90,18 @@ namespace Higurashi.IOS.Input
 
             if (activeCount > 1)
             {
+                _suppressSinglePointerUntilAllReleased = true;
                 CancelSinglePointer();
             }
 
-            if (activeCount > 0 && _multiTouchCandidateStartedAt < 0)
+            if (activeCount > 0 && _multiTouchCandidateStartedAt < 0 && !_multiTouchCandidateExpired)
             {
                 _multiTouchCandidateStartedAt = nowSeconds;
             }
 
-            if (activeCount == 3 &&
+            if (!_multiTouchCandidateExpired &&
+                activeCount == 3 &&
+                _multiTouchCandidateStartedAt >= 0 &&
                 nowSeconds - _multiTouchCandidateStartedAt <= ThreeFingerJoinWindowSeconds)
             {
                 StartThreeFingerGesture(samples);
@@ -107,14 +112,19 @@ namespace Higurashi.IOS.Input
                 (_multiTouchCandidateStartedAt >= 0 &&
                  nowSeconds - _multiTouchCandidateStartedAt > ThreeFingerJoinWindowSeconds))
             {
+                _multiTouchCandidateExpired = true;
                 _multiTouchCandidateStartedAt = -1;
             }
 
-            var singleAction = ProcessSinglePointer(samples, screenWidth, screenHeight, nowSeconds);
+            var singleAction = _suppressSinglePointerUntilAllReleased
+                ? NovelInputAction.None
+                : ProcessSinglePointer(samples, screenWidth, screenHeight, nowSeconds);
 
             if (activeCount == 0)
             {
                 _multiTouchCandidateStartedAt = -1;
+                _multiTouchCandidateExpired = false;
+                _suppressSinglePointerUntilAllReleased = false;
             }
 
             return singleAction;
@@ -353,6 +363,8 @@ namespace Higurashi.IOS.Input
         {
             ResetThreeFingerGesture();
             CancelSinglePointer();
+            _suppressSinglePointerUntilAllReleased = false;
+            _multiTouchCandidateExpired = false;
         }
 
         private void CancelSinglePointer()

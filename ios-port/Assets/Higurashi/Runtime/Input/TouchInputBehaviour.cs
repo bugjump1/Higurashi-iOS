@@ -28,7 +28,6 @@ namespace Higurashi.IOS.Runtime.Input
                     var touch = UnityEngine.Input.GetTouch(i);
                     var guiPoint = new Vector2(touch.position.x, Screen.height - touch.position.y);
                     if (touch.phase == UnityEngine.TouchPhase.Began &&
-                        UnityEngine.Input.touchCount == 1 &&
                         UiHitTest != null && UiHitTest(guiPoint))
                     {
                         _uiPointerIds.Add(touch.fingerId);

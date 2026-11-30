@@ -89,7 +89,12 @@ internal static class Program
             EndrollWaitPolicyClampsPostFadeBlackAndRunawayWaits,
             UnexpectedChapterPreviewRedirectsToTitleOnlyWhenUnauthorized,
             TitleInteractionCooldownPreventsImmediateAccidentalTap,
-            BurikoRuntimeTracksCurrentSectionAndClampsWait
+            BurikoRuntimeTracksCurrentSectionAndClampsWait,
+            BurikoRuntimeForwardsSetValidityOfSavingToHost,
+            BurikoRuntimeJumpSectionClearsStackAndScopeWhileShiftSectionPreservesThem,
+            BurikoRuntimeRestorePreservesSectionNameFromBytecodeOffset,
+            BurikoMemoryMergeSessionGlobalFlagsPreservesMonotonicAndInitGlobals,
+            TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
 
         foreach (var test in tests)
@@ -2387,6 +2392,12 @@ internal static class Program
         writer.Write(value);
     }
 
+    private static void WriteBoolValue(BinaryWriter writer, bool value)
+    {
+        writer.Write((short)4);
+        writer.Write(value);
+    }
+
     private static void WriteReferenceValue(BinaryWriter writer, string name, int index = -1)
     {
         writer.Write((short)5);
@@ -2441,6 +2452,268 @@ internal static class Program
         }
     }
 
+    private static void BurikoRuntimeForwardsSetValidityOfSavingToHost()
+    {
+        var data = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 13, () => WriteBoolValue(writer, false));
+            WriteOperation(writer, 11, null);
+            WriteOperation(writer, 13, () => WriteBoolValue(writer, true));
+            writer.Write((short)0);
+        });
+        var host = new CapturingHost();
+        var runtime = new BurikoRuntime(
+            new DictionaryScriptRepository(("init", WrapScript(data))),
+            host);
+        runtime.Start();
+        Equal(BurikoBlockReason.WaitForInput, runtime.RunUntilBlocked());
+        Equal(1, host.SavingValidityEvents.Count);
+        Equal(false, host.SavingValidityEvents[0]);
+
+        runtime.ResumeInput();
+        Equal(BurikoBlockReason.Completed, runtime.RunUntilBlocked());
+        Equal(2, host.SavingValidityEvents.Count);
+        Equal(true, host.SavingValidityEvents[1]);
+    }
+
+    private static void BurikoRuntimeJumpSectionClearsStackAndScopeWhileShiftSectionPreservesThem()
+    {
+        BurikoOperationCatalog.ConfigureForEpisode(8);
+        try
+        {
+            // main calls Caller -> Caller declares local var x and JumpSection("Target") -> Target re-declares x and returns (must Complete, not return to main).
+            var mainBytes = BuildBytecode(writer =>
+            {
+                WriteOperation(writer, 8, () => WriteStringValue(writer, "Caller"));
+                WriteOperation(writer, 3, () =>
+                {
+                    WriteReferenceValue(writer, "GCallerResumed");
+                    WriteIntValue(writer, 1);
+                });
+                writer.Write((short)0);
+            });
+            var callerBytes = BuildBytecode(writer =>
+            {
+                // Declare int local "x" (command 4: type, name, member count)
+                writer.Write((short)4);
+                writer.Write("int");
+                writer.Write("x");
+                WriteNullValue(writer);
+                WriteOperation(writer, 9, () => WriteStringValue(writer, "Target"));
+                writer.Write((short)0);
+            });
+            var targetBytes = BuildBytecode(writer =>
+            {
+                // Re-declaring "x" succeeds only if JumpSection reset Memory scope.
+                writer.Write((short)4);
+                writer.Write("int");
+                writer.Write("x");
+                WriteNullValue(writer);
+                writer.Write((short)0); // Return
+            });
+            var shiftCallerBytes = BuildBytecode(writer =>
+            {
+                // EP08 raw opcode 136 -> canonical ShiftSection (162)
+                WriteOperation(writer, 136, () => WriteStringValue(writer, "ShiftTarget"));
+                writer.Write((short)0);
+            });
+            var shiftTargetBytes = BuildBytecode(writer =>
+            {
+                writer.Write((short)0); // Return -> must pop back to ShiftMain
+            });
+            var shiftMainBytes = BuildBytecode(writer =>
+            {
+                WriteOperation(writer, 8, () => WriteStringValue(writer, "ShiftCaller"));
+                WriteOperation(writer, 3, () =>
+                {
+                    WriteReferenceValue(writer, "GShiftReturned");
+                    WriteIntValue(writer, 1);
+                });
+                writer.Write((short)0);
+            });
+
+            using var stream = new MemoryStream();
+            using (var writer = new BinaryWriter(stream, Encoding.UTF8, true))
+            {
+                var blocks = new (string Name, byte[] Bytes)[]
+                {
+                    ("main", mainBytes),
+                    ("Caller", callerBytes),
+                    ("Target", targetBytes),
+                    ("ShiftMain", shiftMainBytes),
+                    ("ShiftCaller", shiftCallerBytes),
+                    ("ShiftTarget", shiftTargetBytes)
+                };
+                writer.Write(Encoding.ASCII.GetBytes("MGSC"));
+                writer.Write(1);
+                writer.Write(blocks.Length);
+                writer.Write(0);
+                writer.Write(blocks.Sum(b => b.Bytes.Length));
+                var offset = 0;
+                foreach (var block in blocks)
+                {
+                    writer.Write(block.Name);
+                    writer.Write(offset);
+                    offset += block.Bytes.Length;
+                }
+                foreach (var block in blocks)
+                {
+                    writer.Write(block.Bytes);
+                }
+            }
+            stream.Position = 0;
+            var flow = CompiledScriptContainer.Read(stream);
+
+            var runtime = new BurikoRuntime(
+                new DictionaryScriptRepository(("flow", flow)),
+                new CapturingHost());
+            runtime.Start("flow");
+            Equal(BurikoBlockReason.Completed, runtime.RunUntilBlocked());
+            Equal(1, runtime.CallDepth);
+            Equal(0, runtime.Memory.GetGlobalFlag("GCallerResumed"));
+
+            // ShiftSection must preserve the call stack so Return resumes ShiftMain.
+            runtime.JumpToSectionFromUi("ShiftMain");
+            Equal(BurikoBlockReason.Completed, runtime.RunUntilBlocked());
+            Equal(1, runtime.Memory.GetGlobalFlag("GShiftReturned"));
+
+            // JumpToSectionFromUi from inside a CallSection with a declared local must reset scope.
+            runtime.Start("flow");
+            runtime.Memory.PushScope();
+            runtime.Memory.Declare("int", "x", 1);
+            runtime.JumpToSectionFromUi("Target");
+            Equal(BurikoBlockReason.Completed, runtime.RunUntilBlocked());
+        }
+        finally
+        {
+            BurikoOperationCatalog.ConfigureForEpisode(1);
+        }
+    }
+
+    private static void BurikoRuntimeRestorePreservesSectionNameFromBytecodeOffset()
+    {
+        var mainBytes = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 8, () => WriteStringValue(writer, "ChapterPreview"));
+            writer.Write((short)0);
+        });
+        var previewBytes = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 11, null);
+            writer.Write((short)0);
+        });
+        using var containerStream = new MemoryStream();
+        using (var writer = new BinaryWriter(containerStream, Encoding.UTF8, true))
+        {
+            writer.Write(Encoding.ASCII.GetBytes("MGSC"));
+            writer.Write(1);
+            writer.Write(2);
+            writer.Write(0);
+            writer.Write(mainBytes.Length + previewBytes.Length);
+            writer.Write("main");
+            writer.Write(0);
+            writer.Write("ChapterPreview");
+            writer.Write(mainBytes.Length);
+            writer.Write(mainBytes);
+            writer.Write(previewBytes);
+        }
+        containerStream.Position = 0;
+        var flow = CompiledScriptContainer.Read(containerStream);
+
+        var runtime = new BurikoRuntime(
+            new DictionaryScriptRepository(("flow", flow)),
+            new CapturingHost());
+        runtime.Start("flow");
+        Equal(BurikoBlockReason.WaitForInput, runtime.RunUntilBlocked());
+        Equal("ChapterPreview", runtime.CurrentSectionName);
+
+        var snapshot = runtime.CaptureSnapshot();
+        using var state = new MemoryStream();
+        runtime.WritePersistentState(state);
+
+        runtime.Start("flow");
+        Equal("main", runtime.CurrentSectionName);
+
+        runtime.RestoreSnapshot(snapshot);
+        Equal("ChapterPreview", runtime.CurrentSectionName);
+
+        runtime.Start("flow");
+        state.Position = 0;
+        runtime.ReadPersistentState(state);
+        Equal("ChapterPreview", runtime.CurrentSectionName);
+    }
+
+    private static void BurikoMemoryMergeSessionGlobalFlagsPreservesMonotonicAndInitGlobals()
+    {
+        var memory = new BurikoMemory();
+        memory.SetGlobalFlag("redbox", 1);
+        memory.SetGlobalFlag("GFlag_GameClear", 1);
+        memory.SetGlobalFlag("GHighestChapter", 18);
+        memory.SetGlobalFlag("GVideoOpening", 2);
+        memory.SetGlobalFlag("GMOD_SETTING_LOADER", 3);
+        var before = memory.CopyGlobalFlags();
+
+        // Simulate loading an older save where redbox=0, GFlag_GameClear=0,
+        // GHighestChapter=4, GTotalTips=22 (higher!), and GMOD_SETTING_LOADER is missing.
+        var olderSave = new BurikoMemory();
+        olderSave.SetGlobalFlag("redbox", 0);
+        olderSave.SetGlobalFlag("bluebox", 1);
+        olderSave.SetGlobalFlag("GFlag_GameClear", 0);
+        olderSave.SetGlobalFlag("GHighestChapter", 4);
+        olderSave.SetGlobalFlag("GTotalTips", 22);
+        olderSave.SetGlobalFlag("GVideoOpening", 0);
+
+        memory.RestoreSnapshot(olderSave.CaptureSnapshot());
+        memory.MergeSessionGlobalFlags(before);
+
+        Equal(1, memory.GetGlobalFlag("redbox"));
+        Equal(1, memory.GetGlobalFlag("bluebox"));
+        Equal(1, memory.GetGlobalFlag("GFlag_GameClear"));
+        Equal(18, memory.GetGlobalFlag("GHighestChapter"));
+        Equal(22, memory.GetGlobalFlag("GTotalTips"));
+        Equal(2, memory.GetGlobalFlag("GVideoOpening"));
+        Equal(3, memory.GetGlobalFlag("GMOD_SETTING_LOADER"));
+    }
+
+    private static void TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin()
+    {
+        // Repro A: 2-finger simultaneous tap must not fire Advance.
+        var input = new TouchGestureInterpreter();
+        Equal(NovelInputAction.None, Frame(input, 0.00, false,
+            P(0, 400, 350, PointerPhase.Began),
+            P(1, 600, 350, PointerPhase.Began)));
+        Equal(NovelInputAction.None, Frame(input, 0.05, false,
+            P(0, 400, 350, PointerPhase.Ended),
+            P(1, 600, 350, PointerPhase.Ended)));
+
+        // Subsequent normal 1-finger tap works after all fingers released.
+        Equal(NovelInputAction.None, Frame(input, 0.20, false, P(2, 400, 350, PointerPhase.Began)));
+        Equal(NovelInputAction.Advance, Frame(input, 0.25, false, P(2, 401, 350, PointerPhase.Ended)));
+
+        // Repro B: tapping a second finger while holding the first must not fire Advance.
+        Equal(NovelInputAction.None, Frame(input, 0.40, false, P(3, 300, 350, PointerPhase.Began)));
+        Equal(NovelInputAction.None, Frame(input, 0.45, false,
+            P(3, 300, 350, PointerPhase.Stationary),
+            P(4, 700, 350, PointerPhase.Began)));
+        Equal(NovelInputAction.None, Frame(input, 0.50, false,
+            P(3, 300, 350, PointerPhase.Stationary),
+            P(4, 700, 350, PointerPhase.Ended)));
+        Equal(NovelInputAction.None, Frame(input, 0.55, false, P(3, 300, 350, PointerPhase.Ended)));
+
+        // Repro C: holding 1 finger past the 0.20s join window then adding 2 fingers
+        // must not re-arm the 3-finger join window and trigger fast traversal.
+        Equal(NovelInputAction.None, Frame(input, 1.00, false, P(5, 800, 350, PointerPhase.Began)));
+        Equal(NovelInputAction.None, Frame(input, 1.30, false, P(5, 800, 350, PointerPhase.Stationary)));
+        Equal(NovelInputAction.None, Frame(input, 1.35, false,
+            P(5, 800, 350, PointerPhase.Stationary),
+            P(6, 840, 350, PointerPhase.Began),
+            P(7, 880, 350, PointerPhase.Began)));
+        Equal(NovelInputAction.None, Frame(input, 1.45, false,
+            P(5, 500, 350, PointerPhase.Moved),
+            P(6, 540, 350, PointerPhase.Moved),
+            P(7, 580, 350, PointerPhase.Moved)));
+    }
+
     private sealed class CountingDriver : INovelTraversalDriver
     {
         public int ForwardSteps { get; private set; }
@@ -2478,10 +2751,15 @@ internal static class Program
     {
         public string LastDialogue { get; private set; }
         public int PresentationCommitCount { get; private set; }
+        public List<bool> SavingValidityEvents { get; } = new List<bool>();
 
         public BurikoHostResponse Execute(BurikoOperationInvocation invocation, BurikoMemory memory)
         {
-            if (invocation.Specification.Code == 17)
+            if (invocation.Specification.Code == 13)
+            {
+                SavingValidityEvents.Add(invocation.Arguments[0].AsBool(memory));
+            }
+            else if (invocation.Specification.Code == 17)
             {
                 LastDialogue = invocation.Arguments[1].AsString(memory);
             }

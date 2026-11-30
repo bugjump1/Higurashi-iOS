@@ -448,7 +448,7 @@ namespace Higurashi.IOS.Runtime
             if (_host.TitleVisible || _host.ChapterPreviewVisible ||
                 _host.FragmentChapterVisible || _host.FragmentListVisible ||
                 _host.TipsChapterVisible || _host.TipsListVisible ||
-                IsModalVisible || _host.ChoiceVisible)
+                _host.HistoryVisible || IsModalVisible || _host.ChoiceVisible)
             {
                 return;
             }
@@ -1068,8 +1068,10 @@ namespace Higurashi.IOS.Runtime
             using (var runtimeState = new MemoryStream(checkpoint.RuntimeState, false))
             using (var presentationState = new MemoryStream(checkpoint.PresentationState, false))
             {
+                var previousGlobals = _runtime.Memory.CopyGlobalFlags();
                 _host.StopTransientAudio();
                 _runtime.ReadPersistentState(runtimeState);
+                _runtime.Memory.MergeSessionGlobalFlags(previousGlobals);
                 RestoreLegacyEpisodeEightFragmentState();
                 RestoreActiveEpisodeEightFragment();
                 SyncGlobalTipsProgressWithMemory();
@@ -2322,10 +2324,12 @@ namespace Higurashi.IOS.Runtime
             using (var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, true))
             {
                 ReadSaveHeader(reader);
+                var previousGlobals = _runtime.Memory.CopyGlobalFlags();
                 // Stop every old channel first so BGM/SE from the pre-load scene
                 // cannot leak into the restored scene.
                 _host.StopAllAudio();
                 _runtime.ReadPersistentState(stream);
+                _runtime.Memory.MergeSessionGlobalFlags(previousGlobals);
                 RestoreLegacyEpisodeEightFragmentState();
                 RestoreActiveEpisodeEightFragment();
                 SyncGlobalTipsProgressWithMemory();

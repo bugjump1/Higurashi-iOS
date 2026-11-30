@@ -34,9 +34,10 @@ static UIViewController *HigurashiTopViewController(void)
     return controller;
 }
 
-@interface HigurashiDataPackPickerDelegate : NSObject <UIDocumentPickerDelegate>
+@interface HigurashiDataPackPickerDelegate : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, copy) NSString *destinationPath;
 @property(nonatomic, copy) NSString *callbackGameObject;
+@property(nonatomic, assign) BOOL finished;
 @end
 
 static HigurashiDataPackPickerDelegate *HigurashiActivePickerDelegate;
@@ -45,11 +46,19 @@ static HigurashiDataPackPickerDelegate *HigurashiActivePickerDelegate;
 
 - (void)finishWithMethod:(const char *)method message:(NSString *)message
 {
+    if (self.finished)
+    {
+        return;
+    }
+    self.finished = YES;
     UnitySendMessage(
         self.callbackGameObject.UTF8String,
         method,
         (message ?: @"").UTF8String);
-    HigurashiActivePickerDelegate = nil;
+    if (HigurashiActivePickerDelegate == self)
+    {
+        HigurashiActivePickerDelegate = nil;
+    }
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller
@@ -69,11 +78,19 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
         NSFileManager *files = NSFileManager.defaultManager;
         [files removeItemAtPath:destination error:nil];
         NSURL *destinationURL = [NSURL fileURLWithPath:destination];
-        [files moveItemAtURL:sourceURL toURL:destinationURL error:&error];
-        if (error != nil)
+        BOOL moved = [files moveItemAtURL:sourceURL toURL:destinationURL error:&error];
+        if (!moved)
         {
             error = nil;
-            [files copyItemAtURL:sourceURL toURL:destinationURL error:&error];
+            BOOL copied = [files copyItemAtURL:sourceURL toURL:destinationURL error:&error];
+            if (!copied)
+            {
+                [files removeItemAtURL:destinationURL error:nil];
+            }
+            // asCopy:YES placed a full 1.4-2.86 GB copy in the app Inbox.
+            // Remove it after copy fallback (whether copy succeeded or failed)
+            // so we do not leak gigabytes of temporary storage.
+            [files removeItemAtURL:sourceURL error:nil];
         }
         if (scoped) [sourceURL stopAccessingSecurityScopedResource];
 
@@ -90,6 +107,11 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller
+{
+    [self finishWithMethod:"OnDataPackPickerFailed" message:@"已取消选择数据包。"];
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController
 {
     [self finishWithMethod:"OnDataPackPickerFailed" message:@"已取消选择数据包。"];
 }
@@ -122,6 +144,7 @@ extern "C" void Higurashi_ShowDataPackPicker(
         picker.delegate = delegate;
         picker.allowsMultipleSelection = NO;
         picker.modalPresentationStyle = UIModalPresentationFormSheet;
+        picker.presentationController.delegate = delegate;
         [presenter presentViewController:picker animated:YES completion:nil];
     });
 }
