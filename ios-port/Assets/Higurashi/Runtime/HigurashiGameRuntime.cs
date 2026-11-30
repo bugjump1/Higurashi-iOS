@@ -1335,6 +1335,12 @@ namespace Higurashi.IOS.Runtime
                 }
             }
 
+            if (anySavedGameClear)
+            {
+                highestJump = sectionCount;
+                highestTips = sectionCount;
+            }
+
             var changed = false;
             if (highestJump > PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0))
             {
@@ -2577,24 +2583,36 @@ namespace Higurashi.IOS.Runtime
             }
 
             var start = input.Position;
-            using (var reader = new BinaryReader(input, System.Text.Encoding.UTF8, true))
+            try
             {
-                if (reader.ReadInt32() != SaveTimelineMagic)
+                using (var reader = new BinaryReader(input, System.Text.Encoding.UTF8, true))
                 {
-                    input.Position = start;
-                    return;
+                    if (reader.ReadInt32() != SaveTimelineMagic)
+                    {
+                        input.Position = start;
+                        return;
+                    }
+                    var chapter = reader.ReadInt32();
+                    var count = reader.ReadInt32();
+                    if (chapter != _timelineChapterNumber || count < 0 || count > PersistedTimelineLimit)
+                    {
+                        HigurashiDiagnosticLog.Warning("Load",
+                            "Ignored mismatched saved rewind timeline chapter=" + chapter +
+                            " expected=" + _timelineChapterNumber + " count=" + count);
+                        return;
+                    }
+                    for (var i = 0; i < count; i++)
+                    {
+                        var checkpoint = ReadPersistedCheckpoint(reader, chapter);
+                        _timeline.Push(checkpoint);
+                    }
                 }
-                var chapter = reader.ReadInt32();
-                var count = reader.ReadInt32();
-                if (chapter != _timelineChapterNumber || count < 0 || count > PersistedTimelineLimit)
-                {
-                    throw new InvalidDataException("Invalid saved rewind timeline.");
-                }
-                for (var i = 0; i < count; i++)
-                {
-                    var checkpoint = ReadPersistedCheckpoint(reader, chapter);
-                    _timeline.Push(checkpoint);
-                }
+            }
+            catch (Exception exception)
+            {
+                _timeline.Clear();
+                HigurashiDiagnosticLog.Warning("Load",
+                    "Ignored unreadable saved rewind timeline: " + exception.Message);
             }
         }
 

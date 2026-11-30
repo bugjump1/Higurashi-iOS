@@ -49,12 +49,17 @@ namespace Higurashi.IOS.Runtime.Input
                         ConvertPhase(touch.phase)));
                 }
             }
-#if UNITY_EDITOR || UNITY_STANDALONE
             else
             {
+                if (!_mouseIsDown && _uiPointerIds.Count > 0)
+                {
+                    // Prune orphaned UI finger IDs if iOS dropped Ended/Canceled.
+                    _uiPointerIds.Clear();
+                }
+#if UNITY_EDITOR || UNITY_STANDALONE
                 AddMouseFallback();
-            }
 #endif
+            }
 
             var action = _interpreter.ProcessFrame(
                 _samples,
