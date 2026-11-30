@@ -452,6 +452,29 @@ internal static class Program
         AssertFlowJumpValues(5, new[] { 1, 2, 4, 6, 8, 10, 12, 14, 15, 17, 19, 21, 23, 25 });
         AssertFlowJumpValues(6, new[] { 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24 });
         AssertFlowJumpValues(7, new[] { 0, 2, 3, 6, 9, 11, 13, 15, 17, 19, 21, 25 });
+
+        // Mid-chapter script ChapterNumber values must not prematurely unlock later chapters.
+        Equal(5, EpisodeChapterJumpMap.CompletedChapterCount(1, 6));
+        Equal(6, EpisodeChapterJumpMap.CompletedChapterCount(1, 7));
+        Equal(9, EpisodeChapterJumpMap.CompletedChapterCount(2, 12));
+        Equal(11, EpisodeChapterJumpMap.CompletedChapterCount(2, 16));
+        Equal(9, EpisodeChapterJumpMap.CompletedChapterCount(3, 13));
+        Equal(3, EpisodeChapterJumpMap.CompletedChapterCount(4, 6));
+        Equal(4, EpisodeChapterJumpMap.CompletedChapterCount(4, 7));
+        Equal(8, EpisodeChapterJumpMap.CompletedChapterCount(5, 14));
+        Equal(13, EpisodeChapterJumpMap.CompletedChapterCount(5, 24));
+        Equal(6, EpisodeChapterJumpMap.CompletedChapterCount(7, 12));
+        Equal(11, EpisodeChapterJumpMap.CompletedChapterCount(7, 24));
+        Equal(12, EpisodeChapterJumpMap.CompletedChapterCount(7, 27));
+        Equal(13, EpisodeChapterJumpMap.CompletedChapterCount(6, 26));
+        for (var episode = 1; episode <= 8; episode++)
+        {
+            for (var chapter = 0; chapter < expectedCounts[episode]; chapter++)
+            {
+                var startChapterNumber = EpisodeChapterJumpMap.StartingScriptChapterNumber(episode, chapter);
+                Equal(chapter, EpisodeChapterJumpMap.CompletedChapterCount(episode, startChapterNumber));
+            }
+        }
     }
 
     private static bool ContainsToken(int episode, string token)

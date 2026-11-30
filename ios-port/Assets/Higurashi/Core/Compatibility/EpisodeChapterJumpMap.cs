@@ -45,6 +45,50 @@ namespace Higurashi.IOS.Compatibility
             0, 2, 3, 6, 9, 11, 13, 15, 17, 19, 21, 25
         };
 
+        // PC flow.txt writes non-contiguous script ChapterNumber values at each
+        // chapter's ViewTips / completion boundary. Map raw script ChapterNumber
+        // to completed logical chapters (1..Count) so mid-story episodes do not
+        // prematurely unlock later chapter jumps or spoiler TIPS.
+        private static readonly int[] Episode01CompletionValues =
+        {
+            1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 13, 15
+        };
+
+        private static readonly int[] Episode02CompletionValues =
+        {
+            1, 2, 3, 4, 5, 7, 8, 10, 12, 14, 16, 20
+        };
+
+        private static readonly int[] Episode03CompletionValues =
+        {
+            1, 2, 3, 4, 5, 6, 8, 11, 13, 16, 17, 19, 21
+        };
+
+        private static readonly int[] Episode04CompletionValues =
+        {
+            1, 3, 4, 7, 9, 10
+        };
+
+        private static readonly int[] Episode05CompletionValues =
+        {
+            1, 3, 5, 7, 9, 11, 13, 14, 16, 18, 20, 22, 24, 26
+        };
+
+        private static readonly int[] Episode06CompletionValues =
+        {
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+        };
+
+        private static readonly int[] Episode07CompletionValues =
+        {
+            1, 2, 5, 8, 10, 12, 14, 16, 18, 20, 24, 27
+        };
+
+        private static readonly int[] Episode08CompletionValues =
+        {
+            2, 4, 6, 7, 10, 12, 14, 16, 18, 25
+        };
+
         public static int Count(int episode)
         {
             var direct = GetDirectSections(episode);
@@ -110,6 +154,47 @@ namespace Higurashi.IOS.Compatibility
             return true;
         }
 
+        public static int CompletedChapterCount(int episode, int scriptChapterNumber)
+        {
+            if (episode == 8)
+            {
+                return EpisodeEightChapterMap.CompletedChapterCount(scriptChapterNumber);
+            }
+
+            var completions = GetCompletionValues(episode);
+            if (completions == null)
+            {
+                return Math.Max(0, scriptChapterNumber);
+            }
+
+            var completed = 0;
+            for (var i = 0; i < completions.Length; i++)
+            {
+                if (scriptChapterNumber < completions[i])
+                {
+                    break;
+                }
+                completed = i + 1;
+            }
+            return completed;
+        }
+
+        public static int StartingScriptChapterNumber(int episode, int chapterIndex)
+        {
+            if (chapterIndex <= 0)
+            {
+                return 0;
+            }
+
+            var completions = GetCompletionValues(episode);
+            if (completions == null || completions.Length == 0)
+            {
+                return chapterIndex;
+            }
+
+            return completions[Math.Min(chapterIndex - 1, completions.Length - 1)];
+        }
+
         private static string TokenPrefix(int episode)
         {
             return "EP" + episode.ToString("00", CultureInfo.InvariantCulture) + "_CHAPTER_";
@@ -134,6 +219,22 @@ namespace Higurashi.IOS.Compatibility
                 case 5: return Episode05JumpValues;
                 case 6: return Episode06JumpValues;
                 case 7: return Episode07JumpValues;
+                default: return null;
+            }
+        }
+
+        private static int[] GetCompletionValues(int episode)
+        {
+            switch (episode)
+            {
+                case 1: return Episode01CompletionValues;
+                case 2: return Episode02CompletionValues;
+                case 3: return Episode03CompletionValues;
+                case 4: return Episode04CompletionValues;
+                case 5: return Episode05CompletionValues;
+                case 6: return Episode06CompletionValues;
+                case 7: return Episode07CompletionValues;
+                case 8: return Episode08CompletionValues;
                 default: return null;
             }
         }

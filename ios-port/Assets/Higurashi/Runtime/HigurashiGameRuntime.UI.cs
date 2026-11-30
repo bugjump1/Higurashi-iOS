@@ -1159,12 +1159,13 @@ namespace Higurashi.IOS.Runtime
                 {
                     _runtime.Memory.SetLocalFlag("s_jump", jumpValue);
                     _runtime.Memory.SetLocalFlag("ChapterNumber",
-                        episode == 8 ? jumpValue : Math.Max(0, chapterIndex));
+                        EpisodeChapterJumpMap.StartingScriptChapterNumber(episode, chapterIndex));
                     runtimeSection = "Game";
                 }
                 else if (chapterIndex >= 0)
                 {
-                    _runtime.Memory.SetLocalFlag("ChapterNumber", chapterIndex);
+                    _runtime.Memory.SetLocalFlag("ChapterNumber",
+                        EpisodeChapterJumpMap.StartingScriptChapterNumber(episode, chapterIndex));
                 }
                 _host.StopAllAudio();
                 _host.PrepareForChapterJump();

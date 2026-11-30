@@ -1516,9 +1516,9 @@ namespace Higurashi.IOS.Runtime
 
         private static int ChapterProgressCount(int scriptChapterNumber)
         {
-            return HigurashiActiveChapter.Profile.EpisodeNumber == 8
-                ? EpisodeEightChapterMap.CompletedChapterCount(scriptChapterNumber)
-                : Math.Max(0, scriptChapterNumber);
+            return EpisodeChapterJumpMap.CompletedChapterCount(
+                HigurashiActiveChapter.Profile.EpisodeNumber,
+                scriptChapterNumber);
         }
 
         private void UpdateChapterJumpUnlockProgress()
@@ -1649,9 +1649,9 @@ namespace Higurashi.IOS.Runtime
             var jumpChapter = Math.Min(activeChapter + 1, sections.Count);
             var hasChapterTips = _host.HasTipsForChapter(tipsChapter);
             UnlockTipsMenu();
+            UnlockTipsThroughChapter(tipsChapter);
             if (hasChapterTips)
             {
-                UnlockTipsThroughChapter(tipsChapter);
                 UnlockTipsForChapterInMemory(tipsChapter, sections);
             }
             if (jumpChapter > PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0))
