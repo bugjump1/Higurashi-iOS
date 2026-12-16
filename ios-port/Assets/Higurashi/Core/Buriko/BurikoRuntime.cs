@@ -183,16 +183,45 @@ namespace Higurashi.IOS.Buriko
             out int globalTipsProgress,
             out bool gameClear)
         {
+            return TryReadPersistentProgressFlags(
+                input,
+                globalTipsFlagName,
+                out chapterNumber,
+                out hasChapterNumber,
+                out globalTipsProgress,
+                out gameClear,
+                out _,
+                out _,
+                out _);
+        }
+
+        public static bool TryReadPersistentProgressFlags(
+            Stream input,
+            string globalTipsFlagName,
+            out int chapterNumber,
+            out bool hasChapterNumber,
+            out int globalTipsProgress,
+            out bool gameClear,
+            out IReadOnlyList<string> scriptNames,
+            out int fragmentLoop,
+            out IReadOnlyDictionary<string, int> globalFlags)
+        {
             chapterNumber = 0;
             hasChapterNumber = false;
             globalTipsProgress = 0;
             gameClear = false;
-            if (!TryReadPersistentMemory(input, out var memory))
+            scriptNames = Array.Empty<string>();
+            fragmentLoop = 0;
+            globalFlags = null;
+            if (!TryReadPersistentMemory(input, out var memory, out var frames))
             {
                 return false;
             }
 
+            scriptNames = frames;
+            globalFlags = memory.GlobalFlags;
             hasChapterNumber = memory.LocalFlags.TryGetValue("ChapterNumber", out chapterNumber);
+            memory.LocalFlags.TryGetValue("LFragmentLoop", out fragmentLoop);
             if (!string.IsNullOrWhiteSpace(globalTipsFlagName) &&
                 memory.GlobalFlags.TryGetValue(globalTipsFlagName, out var progress))
             {
@@ -207,7 +236,16 @@ namespace Higurashi.IOS.Buriko
             Stream input,
             out BurikoMemory.BurikoMemorySnapshot memory)
         {
+            return TryReadPersistentMemory(input, out memory, out _);
+        }
+
+        private static bool TryReadPersistentMemory(
+            Stream input,
+            out BurikoMemory.BurikoMemorySnapshot memory,
+            out List<string> scriptNames)
+        {
             memory = null;
+            scriptNames = null;
             if (input == null)
             {
                 return false;
@@ -219,18 +257,26 @@ namespace Higurashi.IOS.Buriko
                 {
                     return false;
                 }
-                ReadFrame(reader);
+                var currentFrame = ReadFrame(reader);
                 var callerCount = reader.ReadInt32();
                 if (callerCount < 0 || callerCount > 1024)
                 {
                     return false;
                 }
+                scriptNames = new List<string>(callerCount + 1) { currentFrame.ScriptName };
                 for (var i = 0; i < callerCount; i++)
                 {
-                    ReadFrame(reader);
+                    scriptNames.Add(ReadFrame(reader).ScriptName);
                 }
 
                 memory = new BurikoMemory().ReadPersistentState(reader);
+                var blockReason = (BurikoBlockReason)reader.ReadInt32();
+                reader.ReadInt32(); // remainingWaitMilliseconds
+                if (blockReason == BurikoBlockReason.Faulted ||
+                    blockReason == BurikoBlockReason.Completed)
+                {
+                    return false;
+                }
                 return true;
             }
         }

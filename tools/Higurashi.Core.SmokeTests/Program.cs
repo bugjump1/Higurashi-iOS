@@ -94,6 +94,8 @@ internal static class Program
             BurikoRuntimeJumpSectionClearsStackAndScopeWhileShiftSectionPreservesThem,
             BurikoRuntimeRestorePreservesSectionNameFromBytecodeOffset,
             BurikoMemoryMergeSessionGlobalFlagsPreservesMonotonicAndInitGlobals,
+            BurikoMemoryMergeSessionGlobalFlagsAllowsRedBlueBoxReset,
+            BurikoPersistentProgressMetadataExposesCallStackAndScriptMembership,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
 
@@ -471,7 +473,21 @@ internal static class Program
         Equal(6, EpisodeChapterJumpMap.CompletedChapterCount(7, 12));
         Equal(11, EpisodeChapterJumpMap.CompletedChapterCount(7, 24));
         Equal(12, EpisodeChapterJumpMap.CompletedChapterCount(7, 27));
+        Equal(0, EpisodeChapterJumpMap.CompletedChapterCount(6, 0));
+        Equal(1, EpisodeChapterJumpMap.CompletedChapterCount(6, 1));
+        Equal(1, EpisodeChapterJumpMap.CompletedChapterCount(6, 2));
+        Equal(2, EpisodeChapterJumpMap.CompletedChapterCount(6, 3));
+        Equal(2, EpisodeChapterJumpMap.CompletedChapterCount(6, 4));
+        Equal(3, EpisodeChapterJumpMap.CompletedChapterCount(6, 5));
+        Equal(4, EpisodeChapterJumpMap.CompletedChapterCount(6, 7));
+        Equal(7, EpisodeChapterJumpMap.CompletedChapterCount(6, 13));
+        Equal(8, EpisodeChapterJumpMap.CompletedChapterCount(6, 15));
+        Equal(12, EpisodeChapterJumpMap.CompletedChapterCount(6, 23));
+        Equal(12, EpisodeChapterJumpMap.CompletedChapterCount(6, 25));
         Equal(13, EpisodeChapterJumpMap.CompletedChapterCount(6, 26));
+        Equal(1, EpisodeChapterJumpMap.StartingScriptChapterNumber(6, 1));
+        Equal(13, EpisodeChapterJumpMap.StartingScriptChapterNumber(6, 7));
+        Equal(23, EpisodeChapterJumpMap.StartingScriptChapterNumber(6, 12));
         for (var episode = 1; episode <= 8; episode++)
         {
             for (var chapter = 0; chapter < expectedCounts[episode]; chapter++)
@@ -2673,6 +2689,121 @@ internal static class Program
         Equal(22, memory.GetGlobalFlag("GTotalTips"));
         Equal(2, memory.GetGlobalFlag("GVideoOpening"));
         Equal(3, memory.GetGlobalFlag("GMOD_SETTING_LOADER"));
+    }
+
+    private static void BurikoMemoryMergeSessionGlobalFlagsAllowsRedBlueBoxReset()
+    {
+        // Case 1: EP04 hima_tips_09 finishes dual-box ending and explicitly clears
+        // redbox=0, bluebox=0, then exits back to a TIPS list checkpoint where redbox=1.
+        var memory = new BurikoMemory();
+        memory.SetGlobalFlag("redbox", 0);
+        memory.SetGlobalFlag("bluebox", 0);
+        var afterReset = memory.CopyGlobalFlags();
+
+        var preResetCheckpoint = new BurikoMemory();
+        preResetCheckpoint.SetGlobalFlag("redbox", 1);
+        preResetCheckpoint.SetGlobalFlag("bluebox", 1);
+
+        memory.RestoreSnapshot(preResetCheckpoint.CaptureSnapshot());
+        memory.MergeSessionGlobalFlags(afterReset);
+
+        Equal(0, memory.GetGlobalFlag("redbox"));
+        Equal(0, memory.GetGlobalFlag("bluebox"));
+
+        // Case 2: Fresh session that has never touched redbox/bluebox loads a save
+        // where redbox=1; the loaded save value must survive.
+        var fresh = new BurikoMemory();
+        var freshGlobals = fresh.CopyGlobalFlags();
+        var saveWithRedBox = new BurikoMemory();
+        saveWithRedBox.SetGlobalFlag("redbox", 1);
+        fresh.RestoreSnapshot(saveWithRedBox.CaptureSnapshot());
+        fresh.MergeSessionGlobalFlags(freshGlobals);
+        Equal(1, fresh.GetGlobalFlag("redbox"));
+    }
+
+    private static void BurikoPersistentProgressMetadataExposesCallStackAndScriptMembership()
+    {
+        var flowBytes = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 6, () => WriteStringValue(writer, "_tsum_005"));
+            writer.Write((short)0);
+        });
+        var sceneBytes = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 3, () =>
+            {
+                WriteReferenceValue(writer, "GFlag_GameClear");
+                WriteIntValue(writer, 1);
+            });
+            WriteOperation(writer, 3, () =>
+            {
+                WriteReferenceValue(writer, "GTotalTips");
+                WriteIntValue(writer, 30);
+            });
+            WriteOperation(writer, 11, null);
+            writer.Write((short)0);
+        });
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "higurashi-script-repo-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            WriteSingleBlockScript(Path.Combine(tempDir, "flow.mg"), flowBytes);
+            WriteSingleBlockScript(Path.Combine(tempDir, "_tsum_005.mg"), sceneBytes);
+
+            var repo = new DirectoryBurikoScriptRepository(tempDir);
+            True(repo.ContainsScript("flow"));
+            True(repo.ContainsScript("_tsum_005"));
+            True(!repo.ContainsScript("_mina_005"));
+            True(!repo.ContainsScript("../flow"));
+
+            var runtime = new BurikoRuntime(repo, new CapturingHost());
+            runtime.Start("flow");
+            Equal(BurikoBlockReason.WaitForInput, runtime.RunUntilBlocked());
+
+            using var state = new MemoryStream();
+            runtime.WritePersistentState(state);
+            state.Position = 0;
+
+            True(BurikoRuntime.TryReadPersistentProgressFlags(
+                state,
+                "GTotalTips",
+                out _,
+                out _,
+                out var tipsProgress,
+                out var gameClear,
+                out var scriptNames,
+                out var fragmentLoop,
+                out var globalFlags));
+            Equal(30, tipsProgress);
+            True(gameClear);
+            Equal(0, fragmentLoop);
+            Equal(2, scriptNames.Count);
+            Equal("_tsum_005", scriptNames[0]);
+            Equal("flow", scriptNames[1]);
+            Equal(1, globalFlags["GFlag_GameClear"]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
+
+    private static void WriteSingleBlockScript(string path, byte[] bytecode)
+    {
+        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
+        writer.Write(Encoding.ASCII.GetBytes("MGSC"));
+        writer.Write(1);
+        writer.Write(1);
+        writer.Write(0);
+        writer.Write(bytecode.Length);
+        writer.Write("main");
+        writer.Write(0);
+        writer.Write(bytecode);
     }
 
     private static void TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin()

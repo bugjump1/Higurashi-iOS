@@ -32,6 +32,7 @@ namespace Higurashi.IOS.Runtime.Buriko
         private const int PersistentGHideCgStateMagic = 0x33474848; // HHG3
         private const int PersistentTipReadingStateMagic = 0x31525448; // HTR1
         private const int PersistentPresentationLayoutTailMagic = 0x34504848; // HHP4
+        private const int PersistentEpisodeIdMagic = 0x30454848; // HHE0
         private readonly List<RuntimePathCascade> _artSets = new List<RuntimePathCascade>();
         private readonly List<RuntimePathCascade> _spriteSets = new List<RuntimePathCascade>();
         private readonly List<RuntimePathCascade> _backgroundSets = new List<RuntimePathCascade>();
@@ -49,6 +50,8 @@ namespace Higurashi.IOS.Runtime.Buriko
         private readonly List<string> _history = new List<string>();
         private readonly List<HistoryVoiceCue> _historyVoices = new List<HistoryVoiceCue>();
         private readonly HashSet<short> _reportedOperations = new HashSet<short>();
+        private readonly HashSet<int> _blockingFadeBgmChannels = new HashSet<int>();
+        private int _appliedBackgroundStyleIndex = -1;
         private UnityAssetLoader _assets;
         private UnityAudioService _audio;
         private HigurashiUserSettings _settings;
@@ -523,6 +526,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             }
 
             _blockingAnimationUntil = 0f;
+            _blockingFadeBgmChannels.Clear();
             _previousSceneLayers.Clear();
             if (_shakeDuration > 0f && Time.unscaledTime - _shakeStartedAt >= _shakeDuration)
             {
@@ -539,11 +543,19 @@ namespace Higurashi.IOS.Runtime.Buriko
             }
 
             CompletePresentationAnimations();
+            if (_blockingFadeBgmChannels.Count > 0)
+            {
+                foreach (var channel in _blockingFadeBgmChannels)
+                {
+                    _audio?.StopBgmIfFading(channel);
+                }
+                _blockingFadeBgmChannels.Clear();
+            }
             _blockingAnimationUntil = 0f;
             return true;
         }
 
-        public void ApplySettings(BurikoMemory memory)
+        public void ApplySettings(BurikoMemory memory, bool reloadVisualAssets = true)
         {
             if (_settings == null)
             {
@@ -553,6 +565,9 @@ namespace Higurashi.IOS.Runtime.Buriko
             RebuildVisualStyleCatalog();
             var spriteIndex = ClampIndex(_settings.spriteStyleIndex, _spriteSets.Count);
             var backgroundIndex = ClampIndex(_settings.backgroundStyleIndex, _backgroundSets.Count);
+            var backgroundStyleChanged = _appliedBackgroundStyleIndex >= 0 &&
+                                         _appliedBackgroundStyleIndex != backgroundIndex;
+            _appliedBackgroundStyleIndex = backgroundIndex;
             _settings.spriteStyleIndex = spriteIndex;
             _settings.backgroundStyleIndex = backgroundIndex;
             _settings.artSetIndex = spriteIndex;
@@ -584,7 +599,10 @@ namespace Higurashi.IOS.Runtime.Buriko
                 memory.SetGlobalFlag("GAltSEflow", audioSet.AltSeFlow);
             }
 
-            ReloadVisualAssets(memory);
+            if (reloadVisualAssets)
+            {
+                ReloadVisualAssets(memory, resetRealBackgroundAspect: backgroundStyleChanged);
+            }
             ApplyAudioSettings();
         }
 
@@ -855,18 +873,39 @@ namespace Higurashi.IOS.Runtime.Buriko
                         Int(invocation, 1, memory) / 128f);
                     return BurikoHostResponse.Continue;
                 case 28:
-                    _audio.FadeOutBgm(Int(invocation, 0, memory), Int(invocation, 1, memory) / 1000f);
-                    return BurikoHostResponse.Continue;
-                case 29:
                 {
-                    var duration = Int(invocation, 2, memory) / 1000f;
-                    for (var channel = Int(invocation, 0, memory);
-                         channel <= Int(invocation, 1, memory);
-                         channel++)
+                    var channel = Int(invocation, 0, memory);
+                    var duration = Int(invocation, 1, memory) / 1000f;
+                    var wait = invocation.Arguments[2].AsBool(memory);
+                    var startedFade = _audio.FadeOutBgm(channel, duration);
+                    if (wait && startedFade)
                     {
-                        _audio.FadeOutBgm(channel, duration);
+                        _blockingFadeBgmChannels.Add(channel);
+                        return AnimationResponse(duration, true);
                     }
                     return BurikoHostResponse.Continue;
+                }
+                case 29:
+                {
+                    var startChannel = Int(invocation, 0, memory);
+                    var endChannel = Int(invocation, 1, memory);
+                    var duration = Int(invocation, 2, memory) / 1000f;
+                    var wait = invocation.Arguments[3].AsBool(memory);
+                    var anyStartedFade = false;
+                    for (var channel = startChannel; channel <= endChannel; channel++)
+                    {
+                        if (_audio.FadeOutBgm(channel, duration))
+                        {
+                            anyStartedFade = true;
+                            if (wait)
+                            {
+                                _blockingFadeBgmChannels.Add(channel);
+                            }
+                        }
+                    }
+                    return anyStartedFade
+                        ? AnimationResponse(duration, wait)
+                        : BurikoHostResponse.Continue;
                 }
                 case 30:
                     _audio.PlaySe(
@@ -1330,11 +1369,21 @@ namespace Higurashi.IOS.Runtime.Buriko
                     PlayBgm(invocation, memory, true);
                     return BurikoHostResponse.Continue;
                 case 143:
+                {
                     if (memory.GetGlobalFlag("GAltBGMflow") == Int(invocation, 3, memory))
                     {
-                        _audio.FadeOutBgm(Int(invocation, 0, memory), Int(invocation, 1, memory) / 1000f);
+                        var channel = Int(invocation, 0, memory);
+                        var duration = Int(invocation, 1, memory) / 1000f;
+                        var wait = invocation.Arguments[2].AsBool(memory);
+                        var startedFade = _audio.FadeOutBgm(channel, duration);
+                        if (wait && startedFade)
+                        {
+                            _blockingFadeBgmChannels.Add(channel);
+                            return AnimationResponse(duration, true);
+                        }
                     }
                     return BurikoHostResponse.Continue;
+                }
                 case 144:
                     AddCascade(_bgmSets, invocation, memory);
                     return BurikoHostResponse.Continue;
@@ -2366,6 +2415,10 @@ namespace Higurashi.IOS.Runtime.Buriko
                         writer.Write(pair.Value.UnremappedX);
                     }
                 }
+                // Optional tail: owning episode identity so cross-episode saves
+                // cannot pollute unlock scans or load into another chapter app.
+                writer.Write(PersistentEpisodeIdMagic);
+                writer.Write(HigurashiActiveChapter.Profile.EpisodeNumber);
             }
         }
 
@@ -2809,6 +2862,26 @@ namespace Higurashi.IOS.Runtime.Buriko
                         input.Position = layoutTailPosition;
                     }
                 }
+
+                if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                {
+                    var episodeTailPosition = input.Position;
+                    if (reader.ReadInt32() == PersistentEpisodeIdMagic)
+                    {
+                        var savedEpisode = reader.ReadInt32();
+                        var activeEpisode = HigurashiActiveChapter.Profile.EpisodeNumber;
+                        if (savedEpisode > 0 && savedEpisode != activeEpisode)
+                        {
+                            throw new InvalidDataException(
+                                "Save file belongs to episode " + savedEpisode +
+                                ", not active episode " + activeEpisode + ".");
+                        }
+                    }
+                    else
+                    {
+                        input.Position = episodeTailPosition;
+                    }
+                }
             }
 
             CreditsVisible = false;
@@ -2864,6 +2937,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             _fragmentTransitionFrom = _fragmentTexture != null ? 1f : 0f;
             _fragmentTransitionTo = _fragmentTransitionFrom;
             _blockingAnimationUntil = 0f;
+            _blockingFadeBgmChannels.Clear();
             ResetEnlargeImmediate();
             _shakeDuration = 0f;
             _windowShakeDuration = 0f;
@@ -2890,6 +2964,445 @@ namespace Higurashi.IOS.Runtime.Buriko
             if (hasPersistedBgmState)
             {
                 RestoreBgmState(persistedBgmState, memory);
+            }
+        }
+
+        public readonly struct PersistedHostStateSummary
+        {
+            public PersistedHostStateSummary(
+                bool titleVisible,
+                bool choiceVisible,
+                bool chapterPreviewVisible,
+                bool fragmentChapterVisible,
+                bool fragmentListVisible,
+                bool tipsChapterVisible,
+                bool tipsListVisible,
+                bool tipReading,
+                bool savingEnabled,
+                bool interfaceEnabled,
+                int episodeNumber)
+            {
+                TitleVisible = titleVisible;
+                ChoiceVisible = choiceVisible;
+                ChapterPreviewVisible = chapterPreviewVisible;
+                FragmentChapterVisible = fragmentChapterVisible;
+                FragmentListVisible = fragmentListVisible;
+                TipsChapterVisible = tipsChapterVisible;
+                TipsListVisible = tipsListVisible;
+                TipReading = tipReading;
+                SavingEnabled = savingEnabled;
+                InterfaceEnabled = interfaceEnabled;
+                EpisodeNumber = episodeNumber;
+            }
+
+            public bool TitleVisible { get; }
+            public bool ChoiceVisible { get; }
+            public bool ChapterPreviewVisible { get; }
+            public bool FragmentChapterVisible { get; }
+            public bool FragmentListVisible { get; }
+            public bool TipsChapterVisible { get; }
+            public bool TipsListVisible { get; }
+            public bool TipReading { get; }
+            public bool SavingEnabled { get; }
+            public bool InterfaceEnabled { get; }
+            public int EpisodeNumber { get; }
+        }
+
+        public static bool TryInspectPersistentState(
+            Stream input,
+            out PersistedHostStateSummary summary)
+        {
+            summary = default;
+            if (input == null || !input.CanRead)
+            {
+                return false;
+            }
+
+            try
+            {
+                using (var reader = new BinaryReader(input, System.Text.Encoding.UTF8, true))
+                {
+                    if (reader.ReadInt32() != PersistentStateMagic)
+                    {
+                        return false;
+                    }
+
+                    reader.ReadString(); // backgroundName
+                    reader.ReadString(); // speaker
+                    reader.ReadString(); // dialogue
+                    reader.ReadBoolean(); // windowVisible
+                    var titleVisible = reader.ReadBoolean();
+                    reader.ReadInt32(); // dialogueSerial
+                    reader.ReadInt32(); // fontSize
+                    reader.ReadInt32(); // windowX
+                    reader.ReadInt32(); // windowY
+                    reader.ReadInt32(); // windowWidth
+                    reader.ReadInt32(); // windowHeight
+                    reader.ReadString(); // screenAspect
+
+                    var historyCount = ReadCount(reader, 500, "string");
+                    for (var i = 0; i < historyCount; i++)
+                    {
+                        reader.ReadString();
+                    }
+
+                    var choiceCount = ReadCount(reader, 100, "string");
+                    for (var i = 0; i < choiceCount; i++)
+                    {
+                        reader.ReadString();
+                    }
+
+                    var layerCount = ReadCount(reader, 10000, "presentation layer");
+                    for (var i = 0; i < layerCount; i++)
+                    {
+                        reader.ReadInt32();
+                        reader.ReadString();
+                        reader.ReadInt32();
+                        reader.ReadInt32();
+                        reader.ReadInt32();
+                        reader.ReadInt32();
+                        reader.ReadSingle();
+                        reader.ReadBoolean();
+                    }
+
+                    var hasPersistedUiState = false;
+                    var savingEnabled = !titleVisible;
+                    var interfaceEnabled = true;
+                    var chapterPreviewVisible = false;
+                    var fragmentChapterVisible = false;
+                    var fragmentListVisible = false;
+                    var tipsChapterVisible = false;
+                    var tipsListVisible = false;
+                    var tipReading = false;
+                    var episodeNumber = 0;
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int))
+                    {
+                        var tailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentUiStateMagic &&
+                            input.Length - input.Position >= 5)
+                        {
+                            savingEnabled = reader.ReadBoolean();
+                            interfaceEnabled = reader.ReadBoolean();
+                            reader.ReadBoolean(); // gameplayUiVisible
+                            chapterPreviewVisible = reader.ReadBoolean();
+                            reader.ReadBoolean(); // chapterPreviewAccepted
+                            if (input.Length - input.Position >= 1)
+                            {
+                                reader.ReadBoolean(); // appendNext
+                            }
+                            hasPersistedUiState = true;
+
+                            if (input.Length - input.Position >= sizeof(int))
+                            {
+                                var visualTailPosition = input.Position;
+                                if (reader.ReadInt32() == PersistentVisualStateMagic)
+                                {
+                                    var visualLayerCount = ReadCount(reader, 10000,
+                                        "visual presentation layer");
+                                    for (var i = 0; i < visualLayerCount; i++)
+                                    {
+                                        reader.ReadInt32();
+                                        reader.ReadInt32();
+                                        reader.ReadInt32();
+                                    }
+                                    reader.ReadString(); // fragmentTextureName
+                                    reader.ReadString(); // fragmentStyle
+                                    if (input.Length > input.Position)
+                                    {
+                                        reader.ReadString(); // windowBackgroundName
+                                    }
+                                    if (input.Length - input.Position >= sizeof(int))
+                                    {
+                                        var fragmentUiTailPosition = input.Position;
+                                        if (reader.ReadInt32() == PersistentFragmentUiStateMagic &&
+                                            input.Length - input.Position >= 10)
+                                        {
+                                            fragmentChapterVisible = reader.ReadBoolean();
+                                            fragmentListVisible = reader.ReadBoolean();
+                                            reader.ReadInt32(); // fragmentPage
+                                            reader.ReadInt32(); // selectedFragmentId
+                                        }
+                                        else
+                                        {
+                                            input.Position = fragmentUiTailPosition;
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    input.Position = visualTailPosition;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            input.Position = tailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                    {
+                        var audioTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentAudioStateMagic)
+                        {
+                            var bgmCount = ReadCount(reader, 64, "BGM channel");
+                            for (var i = 0; i < bgmCount; i++)
+                            {
+                                reader.ReadInt32();
+                                reader.ReadString();
+                                reader.ReadSingle();
+                            }
+                        }
+                        else
+                        {
+                            input.Position = audioTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int))
+                    {
+                        var tipsTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentTipsUiStateMagic &&
+                            input.Length - input.Position >= 3 + sizeof(int) * 3)
+                        {
+                            tipsChapterVisible = reader.ReadBoolean();
+                            tipsListVisible = reader.ReadBoolean();
+                            reader.ReadBoolean(); // tipsLibraryStandalone
+                            reader.ReadInt32(); // tipsScope
+                            reader.ReadInt32(); // tipsPage
+                            reader.ReadInt32(); // selectedTipId
+                        }
+                        else
+                        {
+                            input.Position = tipsTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                    {
+                        var historyVoiceTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentHistoryVoiceStateMagic)
+                        {
+                            var historyVoiceCount = ReadCount(reader, 500, "history voice");
+                            for (var i = 0; i < historyVoiceCount; i++)
+                            {
+                                reader.ReadInt32();
+                                reader.ReadInt32();
+                                reader.ReadString();
+                                reader.ReadSingle();
+                            }
+                        }
+                        else
+                        {
+                            input.Position = historyVoiceTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 4 + sizeof(float))
+                    {
+                        var lastVoiceTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentLastVoiceStateMagic)
+                        {
+                            reader.ReadInt32();
+                            reader.ReadInt32();
+                            reader.ReadString();
+                            reader.ReadSingle();
+                            reader.ReadInt32();
+                        }
+                        else
+                        {
+                            input.Position = lastVoiceTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                    {
+                        var layerAnchorTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentLayerAnchorStateMagic)
+                        {
+                            var layerAnchorCount = ReadCount(reader, 10000, "presentation layer anchor");
+                            for (var i = 0; i < layerAnchorCount; i++)
+                            {
+                                reader.ReadInt32();
+                                reader.ReadBoolean();
+                            }
+                        }
+                        else
+                        {
+                            input.Position = layerAnchorTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2 + 1)
+                    {
+                        var tipReadingTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentTipReadingStateMagic)
+                        {
+                            tipReading = reader.ReadBoolean();
+                            reader.ReadInt32(); // tipsVisibleChapterOverride
+                        }
+                        else
+                        {
+                            input.Position = tipReadingTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) + sizeof(float))
+                    {
+                        var filmTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentFilmStateMagic)
+                        {
+                            reader.ReadSingle();
+                        }
+                        else
+                        {
+                            input.Position = filmTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                    {
+                        var messageSpeedTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentMessageSpeedStateMagic)
+                        {
+                            reader.ReadInt32();
+                        }
+                        else
+                        {
+                            input.Position = messageSpeedTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                    {
+                        var layerFilterTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentLayerFilterStateMagic)
+                        {
+                            var filterCount = ReadCount(reader, 10000, "layer filter");
+                            for (var i = 0; i < filterCount; i++)
+                            {
+                                for (var field = 0; field < 11; field++)
+                                {
+                                    reader.ReadInt32();
+                                }
+                            }
+                        }
+                        else
+                        {
+                            input.Position = layerFilterTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 3 + sizeof(float) * 5)
+                    {
+                        var filmEffectTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentFilmEffectStateMagic)
+                        {
+                            reader.ReadInt32();
+                            reader.ReadInt32();
+                            reader.ReadSingle();
+                            reader.ReadSingle();
+                            reader.ReadSingle();
+                            reader.ReadSingle();
+                            reader.ReadSingle();
+                        }
+                        else
+                        {
+                            input.Position = filmEffectTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) + 1)
+                    {
+                        var filmFaceTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentFilmFaceStateMagic)
+                        {
+                            reader.ReadBoolean();
+                        }
+                        else
+                        {
+                            input.Position = filmFaceTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                    {
+                        var ghideCgTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentGHideCgStateMagic)
+                        {
+                            reader.ReadString();
+                            var guardedCount = ReadCount(reader, 10000, "guarded layer");
+                            for (var i = 0; i < guardedCount; i++)
+                            {
+                                reader.ReadInt32();
+                            }
+                        }
+                        else
+                        {
+                            input.Position = ghideCgTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2 + sizeof(float))
+                    {
+                        var layoutTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentPresentationLayoutTailMagic)
+                        {
+                            reader.ReadSingle();
+                            var remappedCount = ReadCount(reader, 10000, "remapped sprite layer");
+                            for (var i = 0; i < remappedCount; i++)
+                            {
+                                reader.ReadInt32();
+                                reader.ReadInt32();
+                            }
+                        }
+                        else
+                        {
+                            input.Position = layoutTailPosition;
+                        }
+                    }
+
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                    {
+                        var episodeTailPosition = input.Position;
+                        if (reader.ReadInt32() == PersistentEpisodeIdMagic)
+                        {
+                            episodeNumber = Math.Max(0, reader.ReadInt32());
+                        }
+                        else
+                        {
+                            input.Position = episodeTailPosition;
+                        }
+                    }
+
+                    if (!hasPersistedUiState)
+                    {
+                        chapterPreviewVisible = false;
+                        fragmentChapterVisible = false;
+                        fragmentListVisible = false;
+                        savingEnabled = !titleVisible;
+                        interfaceEnabled = true;
+                    }
+
+                    summary = new PersistedHostStateSummary(
+                        titleVisible,
+                        choiceCount > 0,
+                        chapterPreviewVisible,
+                        fragmentChapterVisible,
+                        fragmentListVisible,
+                        tipsChapterVisible,
+                        tipsListVisible,
+                        tipReading,
+                        savingEnabled,
+                        interfaceEnabled,
+                        episodeNumber);
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -2978,6 +3491,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             _backgroundTransitionMask = null;
             _backgroundTransitionDuration = 0f;
             _blockingAnimationUntil = 0f;
+            _blockingFadeBgmChannels.Clear();
             ResetEnlargeImmediate();
             _shakeDuration = 0f;
             _windowShakeDuration = 0f;
@@ -3034,11 +3548,14 @@ namespace Higurashi.IOS.Runtime.Buriko
             }
         }
 
-        public void ReloadVisualAssets(BurikoMemory memory)
+        public void ReloadVisualAssets(BurikoMemory memory, bool resetRealBackgroundAspect = true)
         {
             _backgroundTexture = LoadRestoredBackgroundTexture(_backgroundName, memory);
             _previousBackgroundTexture = null;
-            _lastRealBackgroundAspect = 0f;
+            if (resetRealBackgroundAspect)
+            {
+                _lastRealBackgroundAspect = 0f;
+            }
             UpdateLastRealBackgroundAspect(_backgroundTexture, memory);
             _backgroundTransitionDuration = 0f;
             _fragmentTexture = string.IsNullOrWhiteSpace(_fragmentTextureName)
@@ -5575,12 +6092,12 @@ namespace Higurashi.IOS.Runtime.Buriko
             Stop(RuntimeAudioKind.Bgm, channel);
         }
 
-        public void FadeOutBgm(int channel, float durationSeconds)
+        public bool FadeOutBgm(int channel, float durationSeconds)
         {
             if (durationSeconds <= 0.01f)
             {
                 StopBgm(channel);
-                return;
+                return false;
             }
 
             _bgmState.Remove(channel);
@@ -5590,7 +6107,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                 source == null || !source.isPlaying)
             {
                 Stop(RuntimeAudioKind.Bgm, channel);
-                return;
+                return false;
             }
 
             var generation = NextGeneration(key);
@@ -5598,6 +6115,17 @@ namespace Higurashi.IOS.Runtime.Buriko
                 ? source.volume / _bgmMasterVolume
                 : 0f;
             StartCoroutine(FadeOutAndStop(key, generation, source, startBaseVolume, durationSeconds));
+            return true;
+        }
+
+        public void StopBgmIfFading(int channel)
+        {
+            if (_bgmState.ContainsKey(channel))
+            {
+                return;
+            }
+
+            Stop(RuntimeAudioKind.Bgm, channel);
         }
 
         private IEnumerator FadeOutAndStop(

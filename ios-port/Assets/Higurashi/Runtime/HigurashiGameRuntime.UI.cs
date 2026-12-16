@@ -1861,6 +1861,8 @@ namespace Higurashi.IOS.Runtime
             y += buttonHeight + 7f * scale;
             if (PcButton(new Rect(x, y, railWidth, buttonHeight), "记录", true))
             {
+                _fastTraversal.Stop();
+                _autoMode = false;
                 _host.HistoryVisible = !_host.HistoryVisible;
                 if (_host.HistoryVisible)
                 {

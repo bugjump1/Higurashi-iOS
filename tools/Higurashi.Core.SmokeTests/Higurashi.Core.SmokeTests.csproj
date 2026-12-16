@@ -42,6 +42,7 @@
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Buriko\BurikoValue.cs" Link="Core\BurikoValue.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Buriko\BurikoMemory.cs" Link="Core\BurikoMemory.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Buriko\BurikoRuntimeContracts.cs" Link="Core\BurikoRuntimeContracts.cs" />
+    <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Buriko\DirectoryBurikoScriptRepository.cs" Link="Core\DirectoryBurikoScriptRepository.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Buriko\BurikoRuntime.cs" Link="Core\BurikoRuntime.cs" />
   </ItemGroup>
 </Project>

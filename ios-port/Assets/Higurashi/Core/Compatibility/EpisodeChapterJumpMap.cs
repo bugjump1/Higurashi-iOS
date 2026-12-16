@@ -74,9 +74,14 @@ namespace Higurashi.IOS.Compatibility
             1, 3, 5, 7, 9, 11, 13, 14, 16, 18, 20, 22, 24, 26
         };
 
+        // CompiledChineseScripts/flow.mg writes 1..25 (two script steps per
+        // chapter after Chapter 1, ending Ch.12 at 23, writing 25 before
+        // _tsum_026, and setting GFlag_GameClear=1 after _tsum_026a). Keep
+        // slot 13 at 26 so mid-Ch.13 does not prematurely count as cleared;
+        // GFlag_GameClear promotes completion to 13.
         private static readonly int[] Episode06CompletionValues =
         {
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+            1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 26
         };
 
         private static readonly int[] Episode07CompletionValues =

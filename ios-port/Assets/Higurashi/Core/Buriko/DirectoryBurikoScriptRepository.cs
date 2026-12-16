@@ -24,6 +24,39 @@ namespace Higurashi.IOS.Buriko
             }
         }
 
+        public bool ContainsScript(string scriptName)
+        {
+            if (string.IsNullOrWhiteSpace(scriptName) ||
+                scriptName.IndexOf('/') >= 0 ||
+                scriptName.IndexOf('\\') >= 0)
+            {
+                return false;
+            }
+
+            var safeName = Path.GetFileNameWithoutExtension(scriptName).ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(safeName) ||
+                safeName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                return false;
+            }
+
+            if (_cache.ContainsKey(safeName))
+            {
+                return true;
+            }
+
+            for (var i = 0; i < _directories.Length; i++)
+            {
+                var path = Path.Combine(_directories[i], safeName + ".mg");
+                if (File.Exists(path))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public CompiledScriptContainer Load(string scriptName)
         {
             var safeName = Path.GetFileNameWithoutExtension(scriptName).ToLowerInvariant();

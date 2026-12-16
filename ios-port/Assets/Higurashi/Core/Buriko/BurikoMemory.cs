@@ -28,7 +28,16 @@ namespace Higurashi.IOS.Buriko
             "GOnikakushiDay",
             "GWatanagashiDay",
             "GTatarigoroshiDay",
-            "GHimatsubushiDay",
+            "GHimatsubushiDay"
+        };
+
+        // Stateful global toggles (e.g. EP04 hima_tips_09 redbox/bluebox) can
+        // legally transition both 0 -> 1 and 1 -> 0 when the script resets them.
+        // Keep the live session's latest explicit value across checkpoint/save
+        // restores, while letting a loaded save supply values in a fresh session
+        // that has not touched those flags yet.
+        private static readonly string[] SessionAuthoritativeGlobalFlags =
+        {
             "redbox",
             "bluebox"
         };
@@ -56,11 +65,12 @@ namespace Higurashi.IOS.Buriko
         }
 
         // PC stores globalFlags independently in global.dat, so loading an older
-        // save or rewinding a checkpoint never regresses cross-run unlocks or
-        // discovery flags (e.g. EP04 hima_tips_09 redbox/bluebox, GHighestChapter,
-        // GFlag_GameClear) or drops init capability flags. On iOS there is no
-        // separate global.dat, so we keep newer values from a loaded save while
-        // preventing regressions against the live session.
+        // save or rewinding a checkpoint never regresses cross-run unlocks
+        // (GHighestChapter, GFlag_GameClear, GTotalTips, etc.) or loses live
+        // global toggle transitions (EP04 hima_tips_09 redbox/bluebox, including
+        // its 1 -> 0 reset after the dual-box ending) or drops init capability
+        // flags. On iOS there is no separate global.dat, so we merge against the
+        // live session here.
         public void MergeSessionGlobalFlags(IReadOnlyDictionary<string, int> previousGlobals)
         {
             if (previousGlobals == null || previousGlobals.Count == 0)
@@ -78,6 +88,15 @@ namespace Higurashi.IOS.Buriko
                     {
                         _globalFlags[name] = previousValue;
                     }
+                }
+            }
+
+            for (var i = 0; i < SessionAuthoritativeGlobalFlags.Length; i++)
+            {
+                var name = SessionAuthoritativeGlobalFlags[i];
+                if (previousGlobals.TryGetValue(name, out var previousValue))
+                {
+                    _globalFlags[name] = previousValue;
                 }
             }
 
