@@ -96,6 +96,7 @@ internal static class Program
             BurikoMemoryMergeSessionGlobalFlagsPreservesMonotonicAndInitGlobals,
             BurikoMemoryMergeSessionGlobalFlagsAllowsRedBlueBoxReset,
             BurikoPersistentProgressMetadataExposesCallStackAndScriptMembership,
+            BurikoPersistentProgressRejectsOutOfRangeFrameAndInvalidBlockReason,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
 
@@ -2772,16 +2773,109 @@ internal static class Program
                 out _,
                 out var tipsProgress,
                 out var gameClear,
-                out var scriptNames,
+                out var frames,
                 out var fragmentLoop,
                 out var globalFlags));
             Equal(30, tipsProgress);
             True(gameClear);
             Equal(0, fragmentLoop);
-            Equal(2, scriptNames.Count);
-            Equal("_tsum_005", scriptNames[0]);
-            Equal("flow", scriptNames[1]);
+            Equal(2, frames.Count);
+            Equal("_tsum_005", frames[0].ScriptName);
+            Equal("flow", frames[1].ScriptName);
             Equal(1, globalFlags["GFlag_GameClear"]);
+            True(BurikoRuntime.ValidateFramesAgainstRepository(frames, repo));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
+
+    private static void BurikoPersistentProgressRejectsOutOfRangeFrameAndInvalidBlockReason()
+    {
+        var sceneBytes = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 3, () =>
+            {
+                WriteReferenceValue(writer, "GFlag_GameClear");
+                WriteIntValue(writer, 1);
+            });
+            WriteOperation(writer, 11, null);
+            writer.Write((short)0);
+        });
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "higurashi-corrupt-vm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            WriteSingleBlockScript(Path.Combine(tempDir, "_mats_025.mg"), sceneBytes);
+            var repo = new DirectoryBurikoScriptRepository(tempDir);
+            var runtime = new BurikoRuntime(repo, new CapturingHost());
+            runtime.Start("_mats_025");
+            Equal(BurikoBlockReason.WaitForInput, runtime.RunUntilBlocked());
+
+            using var baseline = new MemoryStream();
+            runtime.WritePersistentState(baseline);
+            var validBytes = baseline.ToArray();
+
+            // 1. Out-of-range frame position must fail repository frame validation.
+            var badPos = new BurikoFrameSnapshot("_mats_025", sceneBytes.Length + 10, 0);
+            True(!BurikoRuntime.ValidateFramesAgainstRepository(new[] { badPos }, repo));
+
+            // 2. Invalid BlockReason (999) must be rejected by both scanner and runtime loader.
+            var badReasonBytes = (byte[])validBytes.Clone();
+            BitConverter.GetBytes(999).CopyTo(badReasonBytes, badReasonBytes.Length - 8);
+            using (var stream = new MemoryStream(badReasonBytes, false))
+            {
+                True(!BurikoRuntime.TryReadPersistentProgressFlags(
+                    stream, "GTotalTips", out _, out _, out _, out _, out _, out _, out _));
+            }
+            var threwInvalidReason = false;
+            try
+            {
+                var loader = new BurikoRuntime(repo, new CapturingHost());
+                using var stream = new MemoryStream(badReasonBytes, false);
+                loader.ReadPersistentState(stream);
+            }
+            catch (InvalidDataException)
+            {
+                threwInvalidReason = true;
+            }
+            True(threwInvalidReason);
+
+            // 3. Completed / Faulted BlockReason must be rejected by progress scanner.
+            foreach (var nonRecoverable in new[] { (int)BurikoBlockReason.Completed, (int)BurikoBlockReason.Faulted })
+            {
+                var copy = (byte[])validBytes.Clone();
+                BitConverter.GetBytes(nonRecoverable).CopyTo(copy, copy.Length - 8);
+                using var stream = new MemoryStream(copy, false);
+                True(!BurikoRuntime.TryReadPersistentProgressFlags(
+                    stream, "GTotalTips", out _, out _, out _, out _, out _, out _, out _));
+            }
+
+            // 4. Negative remaining wait duration must be rejected by both scanner and loader.
+            var badWaitBytes = (byte[])validBytes.Clone();
+            BitConverter.GetBytes(-5).CopyTo(badWaitBytes, badWaitBytes.Length - 4);
+            using (var stream = new MemoryStream(badWaitBytes, false))
+            {
+                True(!BurikoRuntime.TryReadPersistentProgressFlags(
+                    stream, "GTotalTips", out _, out _, out _, out _, out _, out _, out _));
+            }
+            var threwInvalidWait = false;
+            try
+            {
+                var loader = new BurikoRuntime(repo, new CapturingHost());
+                using var stream = new MemoryStream(badWaitBytes, false);
+                loader.ReadPersistentState(stream);
+            }
+            catch (InvalidDataException)
+            {
+                threwInvalidWait = true;
+            }
+            True(threwInvalidWait);
         }
         finally
         {

@@ -61,6 +61,9 @@ namespace Higurashi.IOS.Runtime.Buriko
         // 最近一张"任何 GHideCG 取值下都不会被隐藏"的背景名（PC"沿用上一张背景"
         // 语义的落点）：恢复/切风格命中守卫时优先回到它，而不是黑屏。
         private string _lastSafeBackgroundName;
+        // 最近一张真实场景背景名（排除 black/white 纯色填充），用于纯色帧下
+        // 切换主机/原版背景风格时重算真实画布比例。
+        private string _lastRealBackgroundName = string.Empty;
         private float _lastRealBackgroundAspect;
         private Texture2D _previousBackgroundTexture;
         private Texture2D _backgroundTransitionMask;
@@ -1475,6 +1478,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             // remain visible until the first background command is executed.
             _backgroundName = string.Empty;
             _lastSafeBackgroundName = string.Empty;
+            _lastRealBackgroundName = string.Empty;
             _backgroundTexture = null;
             _previousBackgroundTexture = null;
             _backgroundTransitionMask = null;
@@ -2154,7 +2158,8 @@ namespace Higurashi.IOS.Runtime.Buriko
                 FilmEffectColor,
                 FilmEffectStrength,
                 FilmAppliesToFace,
-                _lastSafeBackgroundName);
+                _lastSafeBackgroundName,
+                _lastRealBackgroundName);
         }
 
         public void ReplayRestoredCheckpointAnimations(
@@ -2442,6 +2447,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             var persistedLastRealBackgroundAspect = 0f;
             var persistedBgmState = Array.Empty<RuntimeBgmState>();
             _lastSafeBackgroundName = string.Empty;
+            _lastRealBackgroundName = string.Empty;
             _lastRealBackgroundAspect = 0f;
             _fragmentTextureName = string.Empty;
             _fragmentStyle = string.Empty;
@@ -2863,14 +2869,24 @@ namespace Higurashi.IOS.Runtime.Buriko
                     }
                 }
 
-                if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                if (input.CanSeek && input.Length - input.Position >= sizeof(int))
                 {
                     var episodeTailPosition = input.Position;
                     if (reader.ReadInt32() == PersistentEpisodeIdMagic)
                     {
+                        if (input.Length - input.Position < sizeof(int))
+                        {
+                            throw new InvalidDataException(
+                                "Truncated HHE0 episode identity tail in save state.");
+                        }
                         var savedEpisode = reader.ReadInt32();
+                        if (savedEpisode < 1 || savedEpisode > 8)
+                        {
+                            throw new InvalidDataException(
+                                "Invalid episode identity in save state: " + savedEpisode);
+                        }
                         var activeEpisode = HigurashiActiveChapter.Profile.EpisodeNumber;
-                        if (savedEpisode > 0 && savedEpisode != activeEpisode)
+                        if (savedEpisode != activeEpisode)
                         {
                             throw new InvalidDataException(
                                 "Save file belongs to episode " + savedEpisode +
@@ -2920,6 +2936,16 @@ namespace Higurashi.IOS.Runtime.Buriko
                 pair.Value.Texture = LoadLayerTextureRestored(pair.Value, memory);
             }
             _backgroundTexture = LoadRestoredBackgroundTexture(_backgroundName, memory);
+            if (!string.IsNullOrWhiteSpace(_backgroundName) &&
+                !PresentationAspectPolicy.IsFullFrameSceneName(_backgroundName))
+            {
+                _lastRealBackgroundName = _backgroundName;
+            }
+            else if (!string.IsNullOrWhiteSpace(_lastSafeBackgroundName) &&
+                     !PresentationAspectPolicy.IsFullFrameSceneName(_lastSafeBackgroundName))
+            {
+                _lastRealBackgroundName = _lastSafeBackgroundName;
+            }
             _previousBackgroundTexture = null;
             _lastRealBackgroundAspect = persistedLastRealBackgroundAspect;
             UpdateLastRealBackgroundAspect(_backgroundTexture, memory);
@@ -2980,6 +3006,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                 bool tipReading,
                 bool savingEnabled,
                 bool interfaceEnabled,
+                bool hasEpisodeId,
                 int episodeNumber)
             {
                 TitleVisible = titleVisible;
@@ -2992,6 +3019,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                 TipReading = tipReading;
                 SavingEnabled = savingEnabled;
                 InterfaceEnabled = interfaceEnabled;
+                HasEpisodeId = hasEpisodeId;
                 EpisodeNumber = episodeNumber;
             }
 
@@ -3005,6 +3033,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             public bool TipReading { get; }
             public bool SavingEnabled { get; }
             public bool InterfaceEnabled { get; }
+            public bool HasEpisodeId { get; }
             public int EpisodeNumber { get; }
         }
 
@@ -3074,6 +3103,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                     var tipsChapterVisible = false;
                     var tipsListVisible = false;
                     var tipReading = false;
+                    var hasEpisodeId = false;
                     var episodeNumber = 0;
 
                     if (input.CanSeek && input.Length - input.Position >= sizeof(int))
@@ -3363,12 +3393,22 @@ namespace Higurashi.IOS.Runtime.Buriko
                         }
                     }
 
-                    if (input.CanSeek && input.Length - input.Position >= sizeof(int) * 2)
+                    if (input.CanSeek && input.Length - input.Position >= sizeof(int))
                     {
                         var episodeTailPosition = input.Position;
                         if (reader.ReadInt32() == PersistentEpisodeIdMagic)
                         {
-                            episodeNumber = Math.Max(0, reader.ReadInt32());
+                            if (input.Length - input.Position < sizeof(int))
+                            {
+                                return false;
+                            }
+                            var savedEpisode = reader.ReadInt32();
+                            if (savedEpisode < 1 || savedEpisode > 8)
+                            {
+                                return false;
+                            }
+                            hasEpisodeId = true;
+                            episodeNumber = savedEpisode;
                         }
                         else
                         {
@@ -3396,6 +3436,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                         tipReading,
                         savingEnabled,
                         interfaceEnabled,
+                        hasEpisodeId,
                         episodeNumber);
                     return true;
                 }
@@ -3484,6 +3525,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             ScreenAspect = snapshot.ScreenAspect;
             _backgroundName = snapshot.BackgroundName;
             _lastSafeBackgroundName = snapshot.LastSafeBackgroundName ?? string.Empty;
+            _lastRealBackgroundName = snapshot.LastRealBackgroundName ?? string.Empty;
             _backgroundTexture = LoadRestoredBackgroundTexture(_backgroundName, memory);
             _previousBackgroundTexture = null;
             _lastRealBackgroundAspect = 0f;
@@ -3552,11 +3594,21 @@ namespace Higurashi.IOS.Runtime.Buriko
         {
             _backgroundTexture = LoadRestoredBackgroundTexture(_backgroundName, memory);
             _previousBackgroundTexture = null;
+            var previousAspect = _lastRealBackgroundAspect;
             if (resetRealBackgroundAspect)
             {
                 _lastRealBackgroundAspect = 0f;
             }
             UpdateLastRealBackgroundAspect(_backgroundTexture, memory);
+            // 若当前为 black/white 且找不到可重解析的真实背景名（如从旧档恢复后
+            // 切换背景风格），保留已有有效画布比例而不是退回默认 4:3。
+            if (resetRealBackgroundAspect &&
+                _lastRealBackgroundAspect <= 0f &&
+                previousAspect > 0f &&
+                PresentationAspectPolicy.IsFullFrameSceneName(_backgroundName))
+            {
+                _lastRealBackgroundAspect = previousAspect;
+            }
             _backgroundTransitionDuration = 0f;
             _fragmentTexture = string.IsNullOrWhiteSpace(_fragmentTextureName)
                 ? null
@@ -3590,22 +3642,39 @@ namespace Higurashi.IOS.Runtime.Buriko
                 }
             }
 
-            if (_lastRealBackgroundAspect <= 0f &&
-                memory != null &&
-                !string.IsNullOrWhiteSpace(_lastSafeBackgroundName) &&
-                !PresentationAspectPolicy.IsFullFrameSceneName(_lastSafeBackgroundName))
+            if (_lastRealBackgroundAspect <= 0f && memory != null)
             {
-                var safeTexture = LoadBackgroundTexture(_lastSafeBackgroundName, memory);
-                if (safeTexture != null)
+                if (TryUpdateAspectFromBackgroundName(_lastRealBackgroundName, memory))
                 {
-                    var safeAspect = PresentationAspectPolicy.RealTextureAspectFor(
-                        safeTexture.name, safeTexture.width, safeTexture.height);
-                    if (safeAspect > 0f)
-                    {
-                        _lastRealBackgroundAspect = safeAspect;
-                    }
+                    return;
                 }
+                TryUpdateAspectFromBackgroundName(_lastSafeBackgroundName, memory);
             }
+        }
+
+        private bool TryUpdateAspectFromBackgroundName(string backgroundName, BurikoMemory memory)
+        {
+            if (string.IsNullOrWhiteSpace(backgroundName) ||
+                PresentationAspectPolicy.IsFullFrameSceneName(backgroundName))
+            {
+                return false;
+            }
+
+            var resolvedTexture = LoadRestoredBackgroundTexture(backgroundName, memory);
+            if (resolvedTexture == null)
+            {
+                return false;
+            }
+
+            var resolvedAspect = PresentationAspectPolicy.RealTextureAspectFor(
+                resolvedTexture.name, resolvedTexture.width, resolvedTexture.height);
+            if (resolvedAspect > 0f)
+            {
+                _lastRealBackgroundAspect = resolvedAspect;
+                return true;
+            }
+
+            return false;
         }
 
         private static void ReapplyRyukishiSpriteX(PresentationLayer layer, int backgroundSet)
@@ -3879,6 +3948,11 @@ namespace Higurashi.IOS.Runtime.Buriko
             if (!IsHideableConsoleCgTexture(textureName, memory, out _))
             {
                 _lastSafeBackgroundName = textureName;
+            }
+            if (!string.IsNullOrWhiteSpace(textureName) &&
+                !PresentationAspectPolicy.IsFullFrameSceneName(textureName))
+            {
+                _lastRealBackgroundName = textureName;
             }
             _backgroundTexture = nextTexture;
             UpdateLastRealBackgroundAspect(nextTexture, memory);
@@ -5331,7 +5405,8 @@ namespace Higurashi.IOS.Runtime.Buriko
             Color filmEffectColor = default(Color),
             float filmEffectStrength = 0f,
             bool filmAppliesToFace = true,
-            string lastSafeBackgroundName = null)
+            string lastSafeBackgroundName = null,
+            string lastRealBackgroundName = null)
         {
             BackgroundName = backgroundName;
             Layers = layers;
@@ -5373,11 +5448,13 @@ namespace Higurashi.IOS.Runtime.Buriko
             FilmEffectStrength = Mathf.Clamp01(filmEffectStrength);
             FilmAppliesToFace = filmAppliesToFace;
             LastSafeBackgroundName = lastSafeBackgroundName ?? string.Empty;
+            LastRealBackgroundName = lastRealBackgroundName ?? string.Empty;
         }
 
         public string BackgroundName { get; }
         public PresentationLayer[] Layers { get; }
         public string LastSafeBackgroundName { get; }
+        public string LastRealBackgroundName { get; }
         public string[] History { get; }
         public HistoryVoiceCue[] HistoryVoices { get; }
         public string Speaker { get; }

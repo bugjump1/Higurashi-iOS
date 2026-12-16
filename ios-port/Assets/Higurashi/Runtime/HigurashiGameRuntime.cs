@@ -257,7 +257,9 @@ namespace Higurashi.IOS.Runtime
                 InitializeRuntime();
             }
 
-            if (_runtime != null && _runtime.BlockReason == BurikoBlockReason.WaitForTime)
+            var gameplayPausedByOverlay = IsModalVisible || (_host != null && _host.HistoryVisible);
+            if (!gameplayPausedByOverlay &&
+                _runtime != null && _runtime.BlockReason == BurikoBlockReason.WaitForTime)
             {
                 _runtime.AdvanceTime(Mathf.CeilToInt(Time.unscaledDeltaTime * 1000f));
                 if (_runtime.BlockReason == BurikoBlockReason.None)
@@ -266,7 +268,8 @@ namespace Higurashi.IOS.Runtime
                 }
             }
 
-            if (_runtime != null && _host != null &&
+            if (!gameplayPausedByOverlay &&
+                _runtime != null && _host != null &&
                 _runtime.BlockReason == BurikoBlockReason.Host &&
                 _host.ConsumeCompletedBlockingAnimation())
             {
@@ -274,7 +277,10 @@ namespace Higurashi.IOS.Runtime
                 DriveRuntime(false);
             }
 
-            UpdateEpisodeEightCreditsAutoAdvance();
+            if (!gameplayPausedByOverlay)
+            {
+                UpdateEpisodeEightCreditsAutoAdvance();
+            }
 
             _touchInput.FastTraversalActive = _fastTraversal.IsActive;
             if (_host != null && _host.MovieVisible && _fastTraversal.IsActive)
@@ -509,6 +515,7 @@ namespace Higurashi.IOS.Runtime
                     break;
                 case NovelInputAction.OpenHistory:
                     _fastTraversal.Stop();
+                    _autoMode = false;
                     _host.HistoryVisible = true;
                     _historyAutoScrollPending = true;
                     break;
@@ -1090,19 +1097,20 @@ namespace Higurashi.IOS.Runtime
                     : null;
                 _host.StopTransientAudio();
                 _runtime.ReadPersistentState(runtimeState);
+                _host.ApplySettings(_runtime.Memory, reloadVisualAssets: false);
+                _host.ReadPersistentState(presentationState, _runtime.Memory);
                 if (preserveSessionGlobals)
                 {
                     _runtime.Memory.MergeSessionGlobalFlags(previousGlobals);
                 }
                 RestoreLegacyEpisodeEightFragmentState();
                 RestoreActiveEpisodeEightFragment();
+                _host.ApplySettings(_runtime.Memory, reloadVisualAssets: false);
                 if (preserveSessionGlobals)
                 {
                     SyncGlobalTipsProgressWithMemory();
                     PersistEpisodeFourBoxFlagsIfChanged();
                 }
-                _host.ApplySettings(_runtime.Memory, reloadVisualAssets: false);
-                _host.ReadPersistentState(presentationState, _runtime.Memory);
             }
             _capturedDialogueSerial = _host.DialogueSerial;
             _timelineChapterNumber = checkpoint.ChapterNumber;
@@ -1428,23 +1436,15 @@ namespace Higurashi.IOS.Runtime
                             stream, globalTipsFlagName,
                             out chapter, out hasChapter,
                             out globalTipsProgress, out gameClear,
-                            out var scriptNames, out var fragmentLoop, out var globalFlags))
+                            out var frames, out var fragmentLoop, out var globalFlags))
                     {
                         return false;
                     }
 
-                    if (scriptNames == null || scriptNames.Count == 0 ||
-                        HasForeignEpisodeDayFlag(globalFlags, activeEpisode))
+                    if (!ValidateSavedFrames(frames) ||
+                        HasForeignEpisodeProgressFlag(globalFlags, activeEpisode))
                     {
                         return false;
-                    }
-
-                    for (var i = 0; i < scriptNames.Count; i++)
-                    {
-                        if (!ScriptBelongsToCurrentEpisode(scriptNames[i]))
-                        {
-                            return false;
-                        }
                     }
 
                     if (!UnityBurikoHost.TryInspectPersistentState(stream, out var hostSummary))
@@ -1452,7 +1452,7 @@ namespace Higurashi.IOS.Runtime
                         return false;
                     }
 
-                    if (hostSummary.EpisodeNumber > 0 && hostSummary.EpisodeNumber != activeEpisode)
+                    if (hostSummary.HasEpisodeId && hostSummary.EpisodeNumber != activeEpisode)
                     {
                         return false;
                     }
@@ -1463,8 +1463,19 @@ namespace Higurashi.IOS.Runtime
                         return false;
                     }
 
+                    // Legacy saves without HHE0 whose call stack only contains shared
+                    // control scripts (flow/init/&*) cannot prove which episode they
+                    // belong to; do not auto-promote permanent unlocks from them.
+                    if (!hostSummary.HasEpisodeId &&
+                        !HasEpisodeSpecificScript(frames) &&
+                        !(activeEpisode == 8 &&
+                          (hostSummary.FragmentChapterVisible || hostSummary.FragmentListVisible)))
+                    {
+                        return false;
+                    }
+
                     var surface = ResolvePersistedSaveSurface(
-                        hostSummary, scriptNames[0], fragmentLoop);
+                        hostSummary, frames[0].ScriptName, fragmentLoop);
                     if (!SaveStatePolicy.IsRecoverableStorySave(
                             surface, hostSummary.SavingEnabled, hostSummary.InterfaceEnabled) ||
                         !SaveStatePolicy.HasStableResumeSummary(surface, header.Summary))
@@ -1481,6 +1492,50 @@ namespace Higurashi.IOS.Runtime
             }
         }
 
+        private bool ValidateSavedFrames(IReadOnlyList<BurikoFrameSnapshot> frames)
+        {
+            if (frames == null || frames.Count == 0)
+            {
+                return false;
+            }
+
+            if (_scripts != null)
+            {
+                return BurikoRuntime.ValidateFramesAgainstRepository(frames, _scripts);
+            }
+
+            for (var i = 0; i < frames.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(frames[i].ScriptName) ||
+                    frames[i].Position < 0 || frames[i].LineNumber < 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool HasEpisodeSpecificScript(IReadOnlyList<BurikoFrameSnapshot> frames)
+        {
+            if (frames == null)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < frames.Count; i++)
+            {
+                var name = frames[i].ScriptName;
+                if (!string.IsNullOrWhiteSpace(name) &&
+                    !SaveStatePolicy.IsRuntimeControlScript(name))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private bool ScriptBelongsToCurrentEpisode(string scriptName)
         {
             if (string.IsNullOrWhiteSpace(scriptName))
@@ -1491,7 +1546,7 @@ namespace Higurashi.IOS.Runtime
             return _scripts == null || _scripts.ContainsScript(scriptName);
         }
 
-        private static bool HasForeignEpisodeDayFlag(
+        private static bool HasForeignEpisodeProgressFlag(
             IReadOnlyDictionary<string, int> globalFlags,
             int activeEpisode)
         {
@@ -1509,6 +1564,20 @@ namespace Higurashi.IOS.Runtime
 
                 var flagName = TipsVisibilityPolicy.GlobalDayFlagName(ep);
                 if (globalFlags.TryGetValue(flagName, out var value) && value > 0)
+                {
+                    return true;
+                }
+            }
+
+            if (globalFlags.TryGetValue("GTotalTips", out var totalTips) && totalTips > 0)
+            {
+                if (!TipsVisibilityPolicy.UsesCountModel(activeEpisode))
+                {
+                    return true;
+                }
+
+                var maxForEpisode = TipsVisibilityPolicy.FullGlobalProgress(activeEpisode);
+                if (maxForEpisode > 0 && totalTips > maxForEpisode)
                 {
                     return true;
                 }
@@ -1779,6 +1848,7 @@ namespace Higurashi.IOS.Runtime
             PlayerPrefs.SetInt(BonusContentUnlockedKey, 1);
             PlayerPrefs.Save();
             UnlockTipsMenu();
+            PromoteAllChapterUnlocks();
             PersistGlobalTipsProgress(TipsVisibilityPolicy.FullGlobalProgress(
                 HigurashiActiveChapter.Profile.EpisodeNumber));
             SyncGlobalTipsProgressWithMemory(savedGameClear: true);
@@ -1792,6 +1862,36 @@ namespace Higurashi.IOS.Runtime
             return true;
         }
 
+        private void PromoteAllChapterUnlocks()
+        {
+            if (_host == null)
+            {
+                return;
+            }
+
+            var sectionCount = _host.GetChapterJumpSections().Count;
+            if (sectionCount <= 0)
+            {
+                return;
+            }
+
+            var changed = false;
+            if (sectionCount > PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0))
+            {
+                PlayerPrefs.SetInt(ChapterJumpUnlockedKey, sectionCount);
+                changed = true;
+            }
+            if (sectionCount > PlayerPrefs.GetInt(TipsUnlockedChapterKey, 0))
+            {
+                PlayerPrefs.SetInt(TipsUnlockedChapterKey, sectionCount);
+                changed = true;
+            }
+            if (changed)
+            {
+                PlayerPrefs.Save();
+            }
+        }
+
         private void UpdateBonusContentUnlockProgress()
         {
             if (_runtime == null || _host == null || !_host.TitleVisible ||
@@ -1802,6 +1902,7 @@ namespace Higurashi.IOS.Runtime
 
             // The original PC scripts set this flag only after the normal final
             // route. Bad endings return to the title without setting it.
+            PromoteAllChapterUnlocks();
             UnlockBonusContent(true);
         }
 
@@ -2434,9 +2535,6 @@ namespace Higurashi.IOS.Runtime
             var previousGlobals = _runtime.Memory.CopyGlobalFlags();
             try
             {
-                _tipsLibraryReturnCheckpoint = null;
-                _standaloneTipsTitleCheckpoint = null;
-                _bonusContentReturnCheckpoint = null;
                 var requestedInfo = ReadSaveSlotInfo(slot);
                 HigurashiDiagnosticLog.Info("Load",
                     "Requested slot=" + slot +
@@ -2446,13 +2544,14 @@ namespace Higurashi.IOS.Runtime
                     " savedLocation=" + (requestedInfo == null
                         ? "unknown"
                         : requestedInfo.Script + ":" + requestedInfo.Line));
-                RestoreSaveGame(path);
+                RestoreSaveGame(path, out var loadedTimeline, out var loadedTimelineChapter);
                 SaveSlotInfo recoveredInfo = null;
                 if (IsKnownLegacyTipsBrowserSave(requestedInfo) ||
                     IsKnownInvalidControlFlowSave(requestedInfo) ||
                     !IsRecoverableStorySaveState())
                 {
-                    recoveredInfo = TryRestoreLatestRecoverableStorySlot(slot);
+                    recoveredInfo = TryRestoreLatestRecoverableStorySlot(
+                        slot, out loadedTimeline, out loadedTimelineChapter);
                     if (recoveredInfo == null)
                     {
                         RestoreCheckpoint(returnCheckpoint, preserveSessionGlobals: false);
@@ -2462,11 +2561,24 @@ namespace Higurashi.IOS.Runtime
                         return;
                     }
                 }
-                // Commit session global flags and persisted unlock progress only
-                // after the loaded/recovered save has been fully verified.
+                // Commit transient return checkpoints, session global flags,
+                // persisted unlocks, and rewind timeline only after the loaded
+                // or recovered save has passed every validation check.
+                _tipsLibraryReturnCheckpoint = null;
+                _standaloneTipsTitleCheckpoint = null;
+                _bonusContentReturnCheckpoint = null;
                 _runtime.Memory.MergeSessionGlobalFlags(previousGlobals);
                 SyncGlobalTipsProgressWithMemory();
                 PersistEpisodeFourBoxFlagsIfChanged();
+                _timeline.Clear();
+                _timelineChapterNumber = loadedTimelineChapter;
+                if (loadedTimeline != null)
+                {
+                    for (var i = 0; i < loadedTimeline.Count; i++)
+                    {
+                        _timeline.Push(loadedTimeline[i]);
+                    }
+                }
                 if (recoveredInfo != null && slot == LatestSaveSlot)
                 {
                     RepairLatestSaveAfterRecovery(path, recoveredInfo.Summary);
@@ -2521,8 +2633,13 @@ namespace Higurashi.IOS.Runtime
             }
         }
 
-        private void RestoreSaveGame(string path)
+        private void RestoreSaveGame(
+            string path,
+            out List<RuntimeCheckpoint> loadedTimeline,
+            out int loadedTimelineChapter)
         {
+            loadedTimeline = new List<RuntimeCheckpoint>();
+            loadedTimelineChapter = 0;
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, true))
             {
@@ -2536,7 +2653,7 @@ namespace Higurashi.IOS.Runtime
                 // cannot leak into the restored scene.
                 _host.StopAllAudio();
                 _runtime.ReadPersistentState(stream);
-                if (HasForeignEpisodeDayFlag(
+                if (HasForeignEpisodeProgressFlag(
                         _runtime.Memory.CopyGlobalFlags(),
                         HigurashiActiveChapter.Profile.EpisodeNumber))
                 {
@@ -2552,7 +2669,8 @@ namespace Higurashi.IOS.Runtime
                 _host.ApplySettings(_runtime.Memory, reloadVisualAssets: false);
                 _host.ReadPersistentState(stream, _runtime.Memory);
                 _host.ApplySettings(_runtime.Memory, reloadVisualAssets: false);
-                ReadTimelineState(stream);
+                loadedTimelineChapter = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
+                loadedTimeline = ReadPersistedTimeline(stream, loadedTimelineChapter);
             }
             HigurashiDiagnosticLog.Info("LoadIO",
                 "State restored file=" + Path.GetFileName(path) + " surface=" +
@@ -2657,8 +2775,13 @@ namespace Higurashi.IOS.Runtime
                    string.Equals(scriptName, "kakera_miss", StringComparison.OrdinalIgnoreCase);
         }
 
-        private SaveSlotInfo TryRestoreLatestRecoverableStorySlot(int excludedSlot)
+        private SaveSlotInfo TryRestoreLatestRecoverableStorySlot(
+            int excludedSlot,
+            out List<RuntimeCheckpoint> loadedTimeline,
+            out int loadedTimelineChapter)
         {
+            loadedTimeline = new List<RuntimeCheckpoint>();
+            loadedTimelineChapter = 0;
             var candidates = new[]
             {
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
@@ -2690,9 +2813,14 @@ namespace Higurashi.IOS.Runtime
                     HigurashiDiagnosticLog.Info("Load",
                         "Trying recovery candidate slot=" + saves[i].Slot +
                         " savedLocation=" + saves[i].Script + ":" + saves[i].Line);
-                    RestoreSaveGame(SaveSlotPath(saves[i].Slot));
+                    RestoreSaveGame(
+                        SaveSlotPath(saves[i].Slot),
+                        out var candidateTimeline,
+                        out var candidateChapter);
                     if (IsRecoverableStorySaveState())
                     {
+                        loadedTimeline = candidateTimeline;
+                        loadedTimelineChapter = candidateChapter;
                         HigurashiDiagnosticLog.Info("Load",
                             "Accepted recovery candidate slot=" + saves[i].Slot +
                             " surface=" + CurrentSaveSurface());
@@ -2791,46 +2919,93 @@ namespace Higurashi.IOS.Runtime
             }
         }
 
-        private void ReadTimelineState(Stream input)
+        private List<RuntimeCheckpoint> ReadPersistedTimeline(Stream input, int expectedChapterNumber)
         {
-            _timeline.Clear();
-            _timelineChapterNumber = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
+            var result = new List<RuntimeCheckpoint>();
             if (!input.CanSeek || input.Length - input.Position < sizeof(int) * 3)
             {
-                return;
+                return result;
             }
 
             var start = input.Position;
             try
             {
+                var activeEpisode = HigurashiActiveChapter.Profile.EpisodeNumber;
+                var globalFlagName = TipsVisibilityPolicy.GlobalProgressFlagName(activeEpisode);
                 using (var reader = new BinaryReader(input, System.Text.Encoding.UTF8, true))
                 {
                     if (reader.ReadInt32() != SaveTimelineMagic)
                     {
                         input.Position = start;
-                        return;
+                        return result;
                     }
                     var chapter = reader.ReadInt32();
                     var count = reader.ReadInt32();
-                    if (chapter != _timelineChapterNumber || count < 0 || count > PersistedTimelineLimit)
+                    if (chapter != expectedChapterNumber || count < 0 || count > PersistedTimelineLimit)
                     {
                         HigurashiDiagnosticLog.Warning("Load",
                             "Ignored mismatched saved rewind timeline chapter=" + chapter +
-                            " expected=" + _timelineChapterNumber + " count=" + count);
-                        return;
+                            " expected=" + expectedChapterNumber + " count=" + count);
+                        return result;
                     }
                     for (var i = 0; i < count; i++)
                     {
                         var checkpoint = ReadPersistedCheckpoint(reader, chapter);
-                        _timeline.Push(checkpoint);
+                        if (!IsValidPersistedTimelineCheckpoint(checkpoint, activeEpisode, globalFlagName))
+                        {
+                            HigurashiDiagnosticLog.Warning("Load",
+                                "Ignored corrupted or cross-episode saved rewind timeline at index=" + i);
+                            result.Clear();
+                            return result;
+                        }
+                        result.Add(checkpoint);
                     }
                 }
             }
             catch (Exception exception)
             {
-                _timeline.Clear();
+                result.Clear();
                 HigurashiDiagnosticLog.Warning("Load",
                     "Ignored unreadable saved rewind timeline: " + exception.Message);
+            }
+            return result;
+        }
+
+        private bool IsValidPersistedTimelineCheckpoint(
+            RuntimeCheckpoint checkpoint,
+            int activeEpisode,
+            string globalFlagName)
+        {
+            if (checkpoint == null || checkpoint.RuntimeState == null ||
+                checkpoint.PresentationState == null)
+            {
+                return false;
+            }
+
+            using (var runtimeStream = new MemoryStream(checkpoint.RuntimeState, false))
+            using (var hostStream = new MemoryStream(checkpoint.PresentationState, false))
+            {
+                if (!BurikoRuntime.TryReadPersistentProgressFlags(
+                        runtimeStream, globalFlagName,
+                        out _, out _, out _, out _,
+                        out var frames, out _, out var globalFlags) ||
+                    !ValidateSavedFrames(frames) ||
+                    HasForeignEpisodeProgressFlag(globalFlags, activeEpisode))
+                {
+                    return false;
+                }
+
+                if (!UnityBurikoHost.TryInspectPersistentState(hostStream, out var hostSummary))
+                {
+                    return false;
+                }
+
+                if (hostSummary.HasEpisodeId && hostSummary.EpisodeNumber != activeEpisode)
+                {
+                    return false;
+                }
+
+                return true;
             }
         }
 

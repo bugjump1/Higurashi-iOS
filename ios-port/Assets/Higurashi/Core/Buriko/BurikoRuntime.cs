@@ -147,8 +147,18 @@ namespace Higurashi.IOS.Buriko
                     callers[i] = ReadFrame(reader);
                 }
                 var memory = Memory.ReadPersistentState(reader);
-                var blockReason = (BurikoBlockReason)reader.ReadInt32();
+                var rawBlockReason = reader.ReadInt32();
+                if (!IsValidPersistedBlockReason(rawBlockReason))
+                {
+                    throw new InvalidDataException("Invalid Buriko block reason: " + rawBlockReason);
+                }
+                var blockReason = (BurikoBlockReason)rawBlockReason;
                 var remainingWaitMilliseconds = reader.ReadInt32();
+                if (remainingWaitMilliseconds < 0)
+                {
+                    throw new InvalidDataException(
+                        "Invalid Buriko remaining wait duration: " + remainingWaitMilliseconds);
+                }
                 snapshot = new BurikoRuntimeSnapshot(
                     current,
                     callers,
@@ -202,7 +212,7 @@ namespace Higurashi.IOS.Buriko
             out bool hasChapterNumber,
             out int globalTipsProgress,
             out bool gameClear,
-            out IReadOnlyList<string> scriptNames,
+            out IReadOnlyList<BurikoFrameSnapshot> frames,
             out int fragmentLoop,
             out IReadOnlyDictionary<string, int> globalFlags)
         {
@@ -210,15 +220,15 @@ namespace Higurashi.IOS.Buriko
             hasChapterNumber = false;
             globalTipsProgress = 0;
             gameClear = false;
-            scriptNames = Array.Empty<string>();
+            frames = Array.Empty<BurikoFrameSnapshot>();
             fragmentLoop = 0;
             globalFlags = null;
-            if (!TryReadPersistentMemory(input, out var memory, out var frames))
+            if (!TryReadPersistentMemory(input, out var memory, out var frameList))
             {
                 return false;
             }
 
-            scriptNames = frames;
+            frames = frameList;
             globalFlags = memory.GlobalFlags;
             hasChapterNumber = memory.LocalFlags.TryGetValue("ChapterNumber", out chapterNumber);
             memory.LocalFlags.TryGetValue("LFragmentLoop", out fragmentLoop);
@@ -232,6 +242,80 @@ namespace Higurashi.IOS.Buriko
             return true;
         }
 
+        public static bool ValidateFramesAgainstRepository(
+            IReadOnlyList<BurikoFrameSnapshot> frames,
+            IBurikoScriptRepository scripts)
+        {
+            if (frames == null || frames.Count == 0 || scripts == null)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < frames.Count; i++)
+            {
+                var frame = frames[i];
+                if (string.IsNullOrWhiteSpace(frame.ScriptName) || frame.LineNumber < 0)
+                {
+                    return false;
+                }
+
+                if (scripts is DirectoryBurikoScriptRepository directoryRepository &&
+                    !directoryRepository.ContainsScript(frame.ScriptName))
+                {
+                    return false;
+                }
+
+                CompiledScriptContainer container;
+                try
+                {
+                    container = scripts.Load(frame.ScriptName);
+                }
+                catch
+                {
+                    return false;
+                }
+
+                if (container == null || frame.Position < 0 || frame.Position > container.Data.Length)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsValidPersistedBlockReason(int rawBlockReason)
+        {
+            switch ((BurikoBlockReason)rawBlockReason)
+            {
+                case BurikoBlockReason.None:
+                case BurikoBlockReason.WaitForInput:
+                case BurikoBlockReason.WaitForTime:
+                case BurikoBlockReason.Choice:
+                case BurikoBlockReason.Host:
+                case BurikoBlockReason.Completed:
+                case BurikoBlockReason.Faulted:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsRecoverablePersistedBlockReason(int rawBlockReason)
+        {
+            switch ((BurikoBlockReason)rawBlockReason)
+            {
+                case BurikoBlockReason.None:
+                case BurikoBlockReason.WaitForInput:
+                case BurikoBlockReason.WaitForTime:
+                case BurikoBlockReason.Choice:
+                case BurikoBlockReason.Host:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static bool TryReadPersistentMemory(
             Stream input,
             out BurikoMemory.BurikoMemorySnapshot memory)
@@ -242,10 +326,10 @@ namespace Higurashi.IOS.Buriko
         private static bool TryReadPersistentMemory(
             Stream input,
             out BurikoMemory.BurikoMemorySnapshot memory,
-            out List<string> scriptNames)
+            out List<BurikoFrameSnapshot> frames)
         {
             memory = null;
-            scriptNames = null;
+            frames = null;
             if (input == null)
             {
                 return false;
@@ -263,17 +347,17 @@ namespace Higurashi.IOS.Buriko
                 {
                     return false;
                 }
-                scriptNames = new List<string>(callerCount + 1) { currentFrame.ScriptName };
+                frames = new List<BurikoFrameSnapshot>(callerCount + 1) { currentFrame };
                 for (var i = 0; i < callerCount; i++)
                 {
-                    scriptNames.Add(ReadFrame(reader).ScriptName);
+                    frames.Add(ReadFrame(reader));
                 }
 
                 memory = new BurikoMemory().ReadPersistentState(reader);
-                var blockReason = (BurikoBlockReason)reader.ReadInt32();
-                reader.ReadInt32(); // remainingWaitMilliseconds
-                if (blockReason == BurikoBlockReason.Faulted ||
-                    blockReason == BurikoBlockReason.Completed)
+                var rawBlockReason = reader.ReadInt32();
+                var remainingWaitMilliseconds = reader.ReadInt32();
+                if (!IsRecoverablePersistedBlockReason(rawBlockReason) ||
+                    remainingWaitMilliseconds < 0)
                 {
                     return false;
                 }
@@ -799,7 +883,7 @@ namespace Higurashi.IOS.Buriko
         internal int RemainingWaitMilliseconds { get; }
     }
 
-    internal readonly struct BurikoFrameSnapshot
+    public readonly struct BurikoFrameSnapshot
     {
         public BurikoFrameSnapshot(string scriptName, long position, int lineNumber)
         {
