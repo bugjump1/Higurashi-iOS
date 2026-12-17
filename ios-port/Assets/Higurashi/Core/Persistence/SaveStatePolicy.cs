@@ -76,4 +76,49 @@ namespace Higurashi.IOS.Persistence
             return surface != SaveSurface.Story || !string.IsNullOrWhiteSpace(summary);
         }
     }
+
+    /// <summary>
+    /// Scopes chapter-end completion auto-save deduplication to a single
+    /// chapter-end screen visit so repeated OnGUI draws, in-flow TIPS returns,
+    /// save/load modal open-close, and failed loads never duplicate writes,
+    /// while restarting, chapter jumping, continuing, or loading another story
+    /// state allows saving again when the same chapter is completed anew.
+    /// </summary>
+    public sealed class ChapterCompletionAutoSaveTracker
+    {
+        private int _savedChapter = -1;
+
+        public int SavedChapter => _savedChapter;
+
+        public bool ShouldAutoSave(int completedChapter)
+        {
+            return completedChapter >= 0 && _savedChapter != completedChapter;
+        }
+
+        public bool TryRecordAutoSave(int completedChapter, Func<int, bool> saveAction)
+        {
+            if (!ShouldAutoSave(completedChapter) || saveAction == null)
+            {
+                return false;
+            }
+
+            if (!saveAction(completedChapter))
+            {
+                return false;
+            }
+
+            _savedChapter = completedChapter;
+            return true;
+        }
+
+        public void ResetForNewStoryLifecycle()
+        {
+            _savedChapter = -1;
+        }
+
+        public void Restore(int savedChapter)
+        {
+            _savedChapter = savedChapter < 0 ? -1 : savedChapter;
+        }
+    }
 }

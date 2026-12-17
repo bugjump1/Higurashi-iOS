@@ -388,6 +388,7 @@ namespace Higurashi.IOS.Runtime
                 _host.Initialize(installRoot, _settings);
                 _host.MovieFinished += HandleMovieFinished;
                 _runtime = new BurikoRuntime(repository, _host);
+                _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
                 _runtime.Start("init");
                 var openingPreference = PlayerPrefs.GetInt(OpeningPreferenceKey, 0);
                 if (openingPreference > 0)
@@ -1302,6 +1303,7 @@ namespace Higurashi.IOS.Runtime
 
         private void AcceptBadEndingAndReturnToTitle()
         {
+            _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
             ResetStoryChoiceState();
             CloseAllModals();
             SuppressInput();
@@ -1390,9 +1392,13 @@ namespace Higurashi.IOS.Runtime
             }
 
             var changed = false;
-            if (highestJump > PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0))
+            if (EpisodeChapterJumpMap.TryAdvanceChapterJumpUnlockCount(
+                    episode,
+                    PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0),
+                    highestJump,
+                    out var nextJump))
             {
-                PlayerPrefs.SetInt(ChapterJumpUnlockedKey, highestJump);
+                PlayerPrefs.SetInt(ChapterJumpUnlockedKey, nextJump);
                 changed = true;
             }
             if (highestTips > PlayerPrefs.GetInt(TipsUnlockedChapterKey, 0))
@@ -1821,19 +1827,31 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
-            var chapter = ChapterProgressCount(_host.CurrentChapterNumber);
-            if (_host.GameplayUiVisible && !_host.TipsChapterVisible &&
-                !_host.TipsListVisible && !_host.TipReading)
+            var chapter = EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(
+                HigurashiActiveChapter.Profile.EpisodeNumber,
+                _host.CurrentChapterNumber,
+                _host.GameplayUiVisible,
+                _host.TipsChapterVisible,
+                _host.TipsListVisible,
+                _host.TipReading);
+            TryPersistChapterJumpUnlockProgress(chapter);
+        }
+
+        private bool TryPersistChapterJumpUnlockProgress(int candidateChapter)
+        {
+            var episode = HigurashiActiveChapter.Profile.EpisodeNumber;
+            if (!EpisodeChapterJumpMap.TryAdvanceChapterJumpUnlockCount(
+                    episode,
+                    PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0),
+                    candidateChapter,
+                    out var nextJump))
             {
-                chapter++;
-            }
-            if (chapter <= PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0))
-            {
-                return;
+                return false;
             }
 
-            PlayerPrefs.SetInt(ChapterJumpUnlockedKey, chapter);
+            PlayerPrefs.SetInt(ChapterJumpUnlockedKey, nextJump);
             PlayerPrefs.Save();
+            return true;
         }
 
         private void UnlockTipsThroughChapter(int chapter)
@@ -1894,9 +1912,13 @@ namespace Higurashi.IOS.Runtime
             }
 
             var changed = false;
-            if (sectionCount > PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0))
+            if (EpisodeChapterJumpMap.TryAdvanceChapterJumpUnlockCount(
+                    HigurashiActiveChapter.Profile.EpisodeNumber,
+                    PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0),
+                    sectionCount,
+                    out var nextJump))
             {
-                PlayerPrefs.SetInt(ChapterJumpUnlockedKey, sectionCount);
+                PlayerPrefs.SetInt(ChapterJumpUnlockedKey, nextJump);
                 changed = true;
             }
             if (sectionCount > PlayerPrefs.GetInt(TipsUnlockedChapterKey, 0))
@@ -1979,11 +2001,7 @@ namespace Higurashi.IOS.Runtime
             {
                 UnlockTipsForChapterInMemory(tipsChapter, sections);
             }
-            if (jumpChapter > PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0))
-            {
-                PlayerPrefs.SetInt(ChapterJumpUnlockedKey, jumpChapter);
-                PlayerPrefs.Save();
-            }
+            TryPersistChapterJumpUnlockProgress(jumpChapter);
             ShowToast(hasChapterTips
                 ? "隐藏解锁：第" + jumpChapter + "章跳跃／第" + tipsChapter + "章 TIPS"
                 : "隐藏解锁：第" + jumpChapter + "章跳跃（本章无 TIPS）");
@@ -2039,6 +2057,7 @@ namespace Higurashi.IOS.Runtime
                 _autoMode = false;
                 _activeFragmentId = -1;
                 _pendingFragment50ContinuationAutoSave = false;
+                _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
                 _timeline.Clear();
                 ResetStoryChoiceState();
                 _runtime.CallScriptFromUi(BonusContentScript);
@@ -2074,6 +2093,7 @@ namespace Higurashi.IOS.Runtime
 
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = false;
+            _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
             ResetStoryChoiceState();
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
@@ -2187,20 +2207,17 @@ namespace Higurashi.IOS.Runtime
 
         private void ContinuePastTips()
         {
-            var nextChapter = _host == null
+            var completedChapter = _host == null
                 ? 0
-                : ChapterProgressCount(_host.CurrentChapterNumber) + 1;
+                : ChapterProgressCount(_host.CurrentChapterNumber);
             if (_runtime == null || !_host.ContinuePastTips(_runtime.Memory))
             {
                 return;
             }
 
-            if (nextChapter > PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0))
-            {
-                PlayerPrefs.SetInt(ChapterJumpUnlockedKey, nextChapter);
-                PlayerPrefs.Save();
-            }
-            UnlockTipsThroughChapter(Math.Max(0, nextChapter - 1));
+            _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
+            TryPersistChapterJumpUnlockProgress(completedChapter + 1);
+            UnlockTipsThroughChapter(Math.Max(0, completedChapter));
 
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
@@ -2556,6 +2573,7 @@ namespace Higurashi.IOS.Runtime
             var previousTipsReturn = _tipsLibraryReturnCheckpoint;
             var previousStandaloneTipsReturn = _standaloneTipsTitleCheckpoint;
             var previousBonusReturn = _bonusContentReturnCheckpoint;
+            var previousTipsChapterAutoSaved = _tipsChapterAutoSaveTracker.SavedChapter;
             try
             {
                 var requestedInfo = ReadSaveSlotInfo(slot);
@@ -2584,7 +2602,8 @@ namespace Higurashi.IOS.Runtime
                             previousTimelineChapter,
                             previousTipsReturn,
                             previousStandaloneTipsReturn,
-                            previousBonusReturn);
+                            previousBonusReturn,
+                            previousTipsChapterAutoSaved);
                         ShowToast("该存档不是可恢复的剧情状态，且没有其他有效存档");
                         HigurashiDiagnosticLog.Warning("Load",
                             "Rejected non-story save slot=" + slot);
@@ -2624,6 +2643,14 @@ namespace Higurashi.IOS.Runtime
                     _timeline.Push(loadedCheckpoint);
                 }
                 _timelineChapterNumber = loadedCheckpoint.ChapterNumber;
+                if (_host.TipsChapterVisible)
+                {
+                    _tipsChapterAutoSaveTracker.Restore(ChapterProgressCount(_host.CurrentChapterNumber));
+                }
+                else
+                {
+                    _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
+                }
                 ResetStoryChoiceState();
                 _capturedDialogueSerial = _host.DialogueSerial;
                 if (recoveredInfo != null && slot == LatestSaveSlot)
@@ -2657,7 +2684,8 @@ namespace Higurashi.IOS.Runtime
                         previousTimelineChapter,
                         previousTipsReturn,
                         previousStandaloneTipsReturn,
-                        previousBonusReturn);
+                        previousBonusReturn,
+                        previousTipsChapterAutoSaved);
                 }
                 catch
                 {
@@ -2677,7 +2705,8 @@ namespace Higurashi.IOS.Runtime
             int previousTimelineChapter,
             RuntimeCheckpoint previousTipsReturn,
             RuntimeCheckpoint previousStandaloneTipsReturn,
-            RuntimeCheckpoint previousBonusReturn)
+            RuntimeCheckpoint previousBonusReturn,
+            int previousTipsChapterAutoSaved)
         {
             try
             {
@@ -2693,6 +2722,7 @@ namespace Higurashi.IOS.Runtime
                 _tipsLibraryReturnCheckpoint = previousTipsReturn;
                 _standaloneTipsTitleCheckpoint = previousStandaloneTipsReturn;
                 _bonusContentReturnCheckpoint = previousBonusReturn;
+                _tipsChapterAutoSaveTracker.Restore(previousTipsChapterAutoSaved);
             }
         }
 
@@ -3359,6 +3389,7 @@ namespace Higurashi.IOS.Runtime
             _fastTraversal.Stop();
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = false;
+            _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
             _timeline.Clear();
             ResetStoryChoiceState();
             _tipsLibraryReturnCheckpoint = null;

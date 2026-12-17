@@ -100,6 +100,8 @@ internal static class Program
             BurikoValidateFramesRejectsMidInstructionAndMismatchedLineOffsets,
             TipsVisibilityPolicyCountModelDomainsAreDisjointAcrossEpisodes,
             TipsVisibilityPolicyEpisodeOwnershipDistinguishesCrossAndSameEpisodeSaves,
+            ChapterCompletionAutoSaveTrackerDedupesVisitAndResetsAcrossLifecycles,
+            ChapterJumpUnlockProgressClampsAtEpisodeCountAcrossAllEpisodes,
             TimelineCopyAllAndRestoreAllPreserveItemsAndCursor,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
@@ -3061,6 +3063,162 @@ internal static class Program
             True(!TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ambiguousClear, ep));
             True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ambiguousClear, ep));
         }
+    }
+
+    private static void ChapterCompletionAutoSaveTrackerDedupesVisitAndResetsAcrossLifecycles()
+    {
+        var tracker = new ChapterCompletionAutoSaveTracker();
+        var savedChapters = new List<int>();
+        var failNextSave = false;
+        var optionalRegularAutoSaveEnabled = false;
+        Func<int, bool> saveChapterEnd = chapter =>
+        {
+            // Chapter-end completion save is forced even when regular auto-save is off.
+            if (failNextSave)
+            {
+                return false;
+            }
+            savedChapters.Add(chapter);
+            return true;
+        };
+
+        // 1. First arrival at Chapter 1 end (with regular auto-save disabled) saves once.
+        True(!optionalRegularAutoSaveEnabled);
+        True(tracker.TryRecordAutoSave(1, saveChapterEnd));
+        Equal(1, savedChapters.Count);
+        Equal(1, savedChapters[0]);
+        Equal(1, tracker.SavedChapter);
+
+        // 2. 100 consecutive OnGUI draws on the same Chapter 1 end screen do not duplicate.
+        for (var draw = 0; draw < 100; draw++)
+        {
+            True(!tracker.TryRecordAutoSave(1, saveChapterEnd));
+        }
+        Equal(1, savedChapters.Count);
+
+        // 3. Entering TIPS list, reading a tip, and returning to same chapter-end screen
+        //    leaves tracker state intact and does not duplicate.
+        True(!tracker.TryRecordAutoSave(1, saveChapterEnd));
+        Equal(1, savedChapters.Count);
+
+        // 4. Failed / rejected load rollback preserves previous tracker state.
+        var snapshotBeforeFailedLoad = tracker.SavedChapter;
+        tracker.Restore(snapshotBeforeFailedLoad);
+        True(!tracker.TryRecordAutoSave(1, saveChapterEnd));
+        Equal(1, savedChapters.Count);
+
+        // 5. Return to title and restart Chapter 1 -> reaching Chapter 1 end saves again.
+        tracker.ResetForNewStoryLifecycle();
+        Equal(-1, tracker.SavedChapter);
+        True(tracker.TryRecordAutoSave(1, saveChapterEnd));
+        Equal(2, savedChapters.Count);
+        Equal(1, savedChapters[1]);
+
+        // 6. Chapter jump into Chapter 1 and completing it again saves again.
+        tracker.ResetForNewStoryLifecycle();
+        True(tracker.TryRecordAutoSave(1, saveChapterEnd));
+        Equal(3, savedChapters.Count);
+        Equal(1, savedChapters[2]);
+
+        // 7. Successfully loading an earlier story save in Chapter 1 and reaching Chapter 1 end saves again.
+        tracker.ResetForNewStoryLifecycle();
+        True(tracker.TryRecordAutoSave(1, saveChapterEnd));
+        Equal(4, savedChapters.Count);
+        Equal(1, savedChapters[3]);
+
+        // 8. Save failure allows subsequent retry to succeed once, then dedupes.
+        tracker.ResetForNewStoryLifecycle();
+        failNextSave = true;
+        True(!tracker.TryRecordAutoSave(1, saveChapterEnd));
+        Equal(4, savedChapters.Count);
+        Equal(-1, tracker.SavedChapter);
+        failNextSave = false;
+        True(tracker.TryRecordAutoSave(1, saveChapterEnd));
+        Equal(5, savedChapters.Count);
+        True(!tracker.TryRecordAutoSave(1, saveChapterEnd));
+        Equal(5, savedChapters.Count);
+
+        // 9. Continuing to and completing the next chapter saves Chapter 2.
+        tracker.ResetForNewStoryLifecycle();
+        True(tracker.TryRecordAutoSave(2, saveChapterEnd));
+        Equal(6, savedChapters.Count);
+        Equal(2, savedChapters[5]);
+    }
+
+    private static void ChapterJumpUnlockProgressClampsAtEpisodeCountAcrossAllEpisodes()
+    {
+        var expectedCounts = new[] { 0, 12, 12, 13, 6, 14, 13, 12, 10 };
+        for (var ep = 1; ep <= 8; ep++)
+        {
+            var maxCount = expectedCounts[ep];
+            Equal(maxCount, EpisodeChapterJumpMap.Count(ep));
+
+            // Initial gameplay state (ChapterNumber=0, GameplayUiVisible=true) unlocks Chapter 1.
+            Equal(1, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(
+                ep, 0, gameplayUiVisible: true, tipsChapterVisible: false, tipsListVisible: false, tipReading: false));
+            Equal(0, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(
+                ep, 0, gameplayUiVisible: false, tipsChapterVisible: false, tipsListVisible: false, tipReading: false));
+
+            // Chapter 1 completed: chapter-end screen holds 1, entering Ch.2 gameplay advances to 2.
+            var ch1End = EpisodeChapterJumpMap.StartingScriptChapterNumber(ep, 1);
+            Equal(1, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(
+                ep, ch1End, gameplayUiVisible: true, tipsChapterVisible: true, tipsListVisible: false, tipReading: false));
+            Equal(2, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(
+                ep, ch1End, gameplayUiVisible: true, tipsChapterVisible: false, tipsListVisible: false, tipReading: false));
+
+            // Mid-story chapter advances completed + 1.
+            var midLogical = Math.Max(2, maxCount / 2);
+            var midEnd = EpisodeChapterJumpMap.StartingScriptChapterNumber(ep, midLogical);
+            Equal(Math.Min(midLogical + 1, maxCount), EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(
+                ep, midEnd, gameplayUiVisible: true, tipsChapterVisible: false, tipsListVisible: false, tipReading: false));
+
+            // Penultimate chapter completed enters final chapter (maxCount).
+            var penultimateEnd = EpisodeChapterJumpMap.StartingScriptChapterNumber(ep, maxCount - 1);
+            Equal(maxCount, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(
+                ep, penultimateEnd, gameplayUiVisible: true, tipsChapterVisible: false, tipsListVisible: false, tipReading: false));
+
+            // Final chapter / post-clear epilogue at or beyond completion cap must NEVER exceed maxCount.
+            var finalEnd = EpisodeChapterJumpMap.StartingScriptChapterNumber(ep, maxCount);
+            Equal(maxCount, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(
+                ep, finalEnd, gameplayUiVisible: true, tipsChapterVisible: false, tipsListVisible: false, tipReading: false));
+            Equal(maxCount, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(
+                ep, finalEnd + 5, gameplayUiVisible: true, tipsChapterVisible: false, tipsListVisible: false, tipReading: false));
+
+            // Monotonicity: early save (candidate=2) must never regress higher stored progress (maxCount-1).
+            True(!EpisodeChapterJumpMap.TryAdvanceChapterJumpUnlockCount(
+                ep, storedUnlockedCount: maxCount - 1, candidateUnlockedCount: 2, out var unchanged));
+            Equal(maxCount - 1, unchanged);
+
+            // Hidden unlock / game-clear / cleared-save scan reaches full maxCount and never maxCount + 1.
+            True(EpisodeChapterJumpMap.TryAdvanceChapterJumpUnlockCount(
+                ep, storedUnlockedCount: maxCount - 1, candidateUnlockedCount: maxCount + 1, out var fullUnlocked));
+            Equal(maxCount, fullUnlocked);
+            True(!EpisodeChapterJumpMap.TryAdvanceChapterJumpUnlockCount(
+                ep, storedUnlockedCount: maxCount, candidateUnlockedCount: maxCount + 1, out var capped));
+            Equal(maxCount, capped);
+
+            // Legacy over-cap stored preference (maxCount + 1) is preserved non-destructively
+            // without losing full unlock when clamped for display.
+            True(!EpisodeChapterJumpMap.TryAdvanceChapterJumpUnlockCount(
+                ep, storedUnlockedCount: maxCount + 1, candidateUnlockedCount: maxCount, out var legacyKept));
+            Equal(maxCount + 1, legacyKept);
+            Equal(maxCount, EpisodeChapterJumpMap.ClampUnlockedChapterJumpCount(ep, legacyKept));
+        }
+
+        // EP06 raw ChapterNumber 23, 24, 25, 26 exact boundaries (maxCount = 13).
+        Equal(13, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(6, 23, true, false, false, false));
+        Equal(12, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(6, 23, true, true, false, false));
+        Equal(13, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(6, 24, true, false, false, false));
+        Equal(13, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(6, 25, true, false, false, false));
+        Equal(13, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(6, 26, true, false, false, false));
+        Equal(13, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(6, 26, true, true, false, false));
+
+        // EP08 raw ChapterNumber 18, 19, 25 exact boundaries (maxCount = 10).
+        Equal(10, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(8, 18, true, false, false, false));
+        Equal(9, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(8, 18, true, true, false, false));
+        Equal(10, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(8, 19, true, false, false, false));
+        Equal(10, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(8, 25, true, false, false, false));
+        Equal(10, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(8, 25, true, true, false, false));
     }
 
     private static void TimelineCopyAllAndRestoreAllPreserveItemsAndCursor()

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using Higurashi.IOS.Buriko;
 using Higurashi.IOS.Compatibility;
+using Higurashi.IOS.Persistence;
 using Higurashi.IOS.Playback;
 using Higurashi.IOS.Runtime.Buriko;
 using Higurashi.IOS.Runtime.Diagnostics;
@@ -58,7 +59,8 @@ namespace Higurashi.IOS.Runtime
         private readonly List<string> _chapterJumpSections = new List<string>();
         private Vector2 _chapterJumpScroll;
         private Vector2 _settingsScroll;
-        private int _tipsChapterAutoSavedChapter = -1;
+        private readonly ChapterCompletionAutoSaveTracker _tipsChapterAutoSaveTracker =
+            new ChapterCompletionAutoSaveTracker();
         private int _portCreditTapCount;
         private float _portCreditTapDeadline;
 
@@ -805,25 +807,18 @@ namespace Higurashi.IOS.Runtime
             UnlockTipsMenu();
             var currentChapter = ChapterProgressCount(_host.CurrentChapterNumber);
             UnlockTipsThroughChapter(currentChapter);
-            if (currentChapter > PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0))
-            {
-                PlayerPrefs.SetInt(ChapterJumpUnlockedKey, currentChapter);
-                PlayerPrefs.Save();
-            }
+            TryPersistChapterJumpUnlockProgress(currentChapter);
 
             var safe = GetGuiSafeArea();
             FillRect(safe, Color.black);
             var scale = UiScale;
-            if (_tipsChapterAutoSavedChapter != currentChapter)
+            // This checkpoint is deliberately independent of the optional
+            // auto-save setting: reaching the PC chapter screen must never
+            // make the player lose the completed chapter.
+            if (_tipsChapterAutoSaveTracker.TryRecordAutoSave(
+                    currentChapter, SaveChapterCompletionProgress))
             {
-                // This checkpoint is deliberately independent of the optional
-                // auto-save setting: reaching the PC chapter screen must never
-                // make the player lose the completed chapter.
-                if (SaveChapterCompletionProgress(currentChapter))
-                {
-                    _tipsChapterAutoSavedChapter = currentChapter;
-                    ShowToast("已自动保存本章节进度");
-                }
+                ShowToast("已自动保存本章节进度");
             }
             var entries = _host.GetVisibleTips(_runtime.Memory);
             var width = Mathf.Min(safe.width * 0.34f, 470f * scale);
@@ -1173,6 +1168,7 @@ namespace Higurashi.IOS.Runtime
                 _autoMode = false;
                 _activeFragmentId = -1;
                 _pendingFragment50ContinuationAutoSave = false;
+                _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
                 _timeline.Clear();
                 ResetStoryChoiceState();
                 _runtime.JumpToSectionFromUi(runtimeSection);

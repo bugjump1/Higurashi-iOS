@@ -200,6 +200,57 @@ namespace Higurashi.IOS.Compatibility
             return completions[Math.Min(chapterIndex - 1, completions.Length - 1)];
         }
 
+        public static int ClampUnlockedChapterJumpCount(int episode, int candidateCount)
+        {
+            var maxCount = Count(episode);
+            if (maxCount <= 0)
+            {
+                return Math.Max(0, candidateCount);
+            }
+
+            if (candidateCount <= 0)
+            {
+                return 0;
+            }
+
+            return candidateCount > maxCount ? maxCount : candidateCount;
+        }
+
+        public static int TargetChapterJumpUnlockCount(
+            int episode,
+            int scriptChapterNumber,
+            bool gameplayUiVisible,
+            bool tipsChapterVisible,
+            bool tipsListVisible,
+            bool tipReading)
+        {
+            var chapter = CompletedChapterCount(episode, scriptChapterNumber);
+            if (gameplayUiVisible && !tipsChapterVisible && !tipsListVisible && !tipReading)
+            {
+                chapter++;
+            }
+
+            return ClampUnlockedChapterJumpCount(episode, chapter);
+        }
+
+        public static bool TryAdvanceChapterJumpUnlockCount(
+            int episode,
+            int storedUnlockedCount,
+            int candidateUnlockedCount,
+            out int nextStoredValue)
+        {
+            var clampedCandidate = ClampUnlockedChapterJumpCount(episode, candidateUnlockedCount);
+            var effectiveStored = ClampUnlockedChapterJumpCount(episode, storedUnlockedCount);
+            if (clampedCandidate <= effectiveStored || clampedCandidate <= storedUnlockedCount)
+            {
+                nextStoredValue = storedUnlockedCount;
+                return false;
+            }
+
+            nextStoredValue = clampedCandidate;
+            return true;
+        }
+
         private static string TokenPrefix(int episode)
         {
             return "EP" + episode.ToString("00", CultureInfo.InvariantCulture) + "_CHAPTER_";
