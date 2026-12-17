@@ -97,6 +97,8 @@ internal static class Program
             BurikoMemoryMergeSessionGlobalFlagsAllowsRedBlueBoxReset,
             BurikoPersistentProgressMetadataExposesCallStackAndScriptMembership,
             BurikoPersistentProgressRejectsOutOfRangeFrameAndInvalidBlockReason,
+            TipsVisibilityPolicyCountModelDomainsAreDisjointAcrossEpisodes,
+            TimelineCopyAllAndRestoreAllPreserveItemsAndCursor,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
 
@@ -2884,6 +2886,50 @@ internal static class Program
                 Directory.Delete(tempDir, true);
             }
         }
+    }
+
+    private static void TipsVisibilityPolicyCountModelDomainsAreDisjointAcrossEpisodes()
+    {
+        Equal(0, TipsVisibilityPolicy.MinNonZeroGlobalProgress(1));
+        Equal(0, TipsVisibilityPolicy.MinNonZeroGlobalProgress(4));
+        Equal(1, TipsVisibilityPolicy.MinNonZeroGlobalProgress(5));
+        Equal(23, TipsVisibilityPolicy.FullGlobalProgress(5));
+        Equal(25, TipsVisibilityPolicy.MinNonZeroGlobalProgress(6));
+        Equal(38, TipsVisibilityPolicy.FullGlobalProgress(6));
+        Equal(39, TipsVisibilityPolicy.MinNonZeroGlobalProgress(7));
+        Equal(51, TipsVisibilityPolicy.FullGlobalProgress(7));
+        Equal(52, TipsVisibilityPolicy.MinNonZeroGlobalProgress(8));
+        Equal(52, TipsVisibilityPolicy.FullGlobalProgress(8));
+
+        // Verify reverse cross-episode boundaries are disjoint:
+        // EP05 (23) < EP06 min (25), EP06 (38) < EP07 min (39), EP07 (51) < EP08 min (52).
+        True(TipsVisibilityPolicy.FullGlobalProgress(5) < TipsVisibilityPolicy.MinNonZeroGlobalProgress(6));
+        True(TipsVisibilityPolicy.FullGlobalProgress(6) < TipsVisibilityPolicy.MinNonZeroGlobalProgress(7));
+        True(TipsVisibilityPolicy.FullGlobalProgress(7) < TipsVisibilityPolicy.MinNonZeroGlobalProgress(8));
+    }
+
+    private static void TimelineCopyAllAndRestoreAllPreserveItemsAndCursor()
+    {
+        var timeline = new CheckpointTimeline<int>(10, preserveFirst: true);
+        timeline.Push(10);
+        timeline.Push(20);
+        timeline.Push(30);
+        True(timeline.TryMovePrevious(out var at20) && at20 == 20);
+        Equal(1, timeline.Cursor);
+
+        var snapshot = timeline.CopyAll(out var savedCursor);
+        Equal(3, snapshot.Length);
+        Equal(1, savedCursor);
+
+        timeline.Clear();
+        timeline.Push(999);
+        Equal(1, timeline.Count);
+
+        timeline.RestoreAll(snapshot, savedCursor);
+        Equal(3, timeline.Count);
+        Equal(1, timeline.Cursor);
+        True(timeline.TryGetCurrent(out var current) && current == 20);
+        True(timeline.TryMoveNext(out var next) && next == 30);
     }
 
     private static void WriteSingleBlockScript(string path, byte[] bytecode)

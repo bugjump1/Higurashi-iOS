@@ -338,6 +338,7 @@ namespace Higurashi.IOS.Runtime.Buriko
 
         public bool IsVoicePlaying => _audio != null && _audio.AnyVoicePlaying();
         public bool HasBlockingAnimation => _blockingAnimationUntil > 0f;
+        public bool LastRestoredStateHadEpisodeId { get; private set; }
         public Vector2 PresentationOffset
         {
             get
@@ -2446,6 +2447,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             var hasPersistedGHideCgState = false;
             var persistedLastRealBackgroundAspect = 0f;
             var persistedBgmState = Array.Empty<RuntimeBgmState>();
+            LastRestoredStateHadEpisodeId = false;
             _lastSafeBackgroundName = string.Empty;
             _lastRealBackgroundName = string.Empty;
             _lastRealBackgroundAspect = 0f;
@@ -2892,6 +2894,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                                 "Save file belongs to episode " + savedEpisode +
                                 ", not active episode " + activeEpisode + ".");
                         }
+                        LastRestoredStateHadEpisodeId = true;
                     }
                     else
                     {

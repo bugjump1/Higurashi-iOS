@@ -115,6 +115,41 @@ namespace Higurashi.IOS.Playback
             return result;
         }
 
+        public T[] CopyAll(out int cursor)
+        {
+            cursor = _cursor;
+            if (_items.Count == 0)
+            {
+                return Array.Empty<T>();
+            }
+
+            var result = new T[_items.Count];
+            _items.CopyTo(0, result, 0, result.Length);
+            return result;
+        }
+
+        public void RestoreAll(T[] items, int cursor)
+        {
+            _items.Clear();
+            if (items != null && items.Length > 0)
+            {
+                var count = Math.Min(items.Length, _capacity);
+                for (var i = 0; i < count; i++)
+                {
+                    _items.Add(items[i]);
+                }
+            }
+
+            if (_items.Count == 0)
+            {
+                _cursor = -1;
+            }
+            else
+            {
+                _cursor = Math.Max(0, Math.Min(cursor, _items.Count - 1));
+            }
+        }
+
         public void Clear()
         {
             _items.Clear();

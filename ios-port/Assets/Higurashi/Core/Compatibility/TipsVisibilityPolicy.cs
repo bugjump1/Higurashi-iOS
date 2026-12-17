@@ -255,6 +255,22 @@ namespace Higurashi.IOS.Compatibility
         }
 
         /// <summary>
+        /// EP05–08 非零 GTotalTips 的最小合法域值（四章全局域互不重叠：
+        /// EP05=1..23、EP06=25..38、EP07=39..51、EP08=52）；EP01–04 返回 0。
+        /// </summary>
+        public static int MinNonZeroGlobalProgress(int episode)
+        {
+            switch (episode)
+            {
+                case 5: return Episode05TipsThroughChapter[0];
+                case 6: return Episode06TipsThroughChapter[0];
+                case 7: return Episode07TipsThroughChapter[0];
+                case 8: return 52;
+                default: return 0;
+            }
+        }
+
+        /// <summary>
         /// 单调合并内存、持久化文件、旧版解锁档位与通关状态的全局 TIPS 进度，
         /// 保证重启、返回标题或读取早期存档后图鉴进度永不回退。
         /// </summary>
