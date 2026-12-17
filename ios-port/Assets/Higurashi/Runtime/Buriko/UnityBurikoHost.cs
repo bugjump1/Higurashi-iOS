@@ -13,6 +13,14 @@ using UnityEngine.Video;
 
 namespace Higurashi.IOS.Runtime.Buriko
 {
+    public sealed class SaveEpisodeMismatchException : IOException
+    {
+        public SaveEpisodeMismatchException(string message)
+            : base(message)
+        {
+        }
+    }
+
     public sealed class UnityBurikoHost : MonoBehaviour, IBurikoHost
     {
         private const int PersistentStateMagic = 0x31504848; // HHP1
@@ -2890,7 +2898,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                         var activeEpisode = HigurashiActiveChapter.Profile.EpisodeNumber;
                         if (savedEpisode != activeEpisode)
                         {
-                            throw new InvalidDataException(
+                            throw new SaveEpisodeMismatchException(
                                 "Save file belongs to episode " + savedEpisode +
                                 ", not active episode " + activeEpisode + ".");
                         }

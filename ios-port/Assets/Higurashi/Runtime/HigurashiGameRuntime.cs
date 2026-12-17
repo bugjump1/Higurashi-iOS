@@ -2698,10 +2698,7 @@ namespace Higurashi.IOS.Runtime
 
         private static string LoadFailedToastMessage(Exception exception)
         {
-            var message = exception == null ? null : exception.Message;
-            if (!string.IsNullOrEmpty(message) &&
-                (message.IndexOf("episode", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                 message.IndexOf("ownership", StringComparison.OrdinalIgnoreCase) >= 0))
+            if (exception is SaveEpisodeMismatchException)
             {
                 return "该存档不属于当前篇章或无法确认归属";
             }
@@ -2723,7 +2720,7 @@ namespace Higurashi.IOS.Runtime
                 var header = ReadSaveHeader(reader);
                 if (!ScriptBelongsToCurrentEpisode(header.Script))
                 {
-                    throw new InvalidDataException(
+                    throw new SaveEpisodeMismatchException(
                         "Save script does not belong to this episode: " + header.Script);
                 }
                 var vmStart = stream.Position;
@@ -2731,12 +2728,20 @@ namespace Higurashi.IOS.Runtime
                         stream,
                         TipsVisibilityPolicy.GlobalProgressFlagName(activeEpisode),
                         out _, out _, out _, out _,
-                        out var vmFrames, out _, out var vmGlobals) ||
-                    !ValidateSavedFrames(vmFrames) ||
-                    HasForeignEpisodeProgressFlag(vmGlobals, activeEpisode))
+                        out var vmFrames, out _, out var vmGlobals))
                 {
                     throw new InvalidDataException(
-                        "Save VM state failed episode or recoverability pre-check.");
+                        "Save VM state failed recoverability pre-check.");
+                }
+                if (HasForeignEpisodeProgressFlag(vmGlobals, activeEpisode))
+                {
+                    throw new SaveEpisodeMismatchException(
+                        "Save VM global flags belong to another episode.");
+                }
+                if (!ValidateSavedFrames(vmFrames))
+                {
+                    throw new InvalidDataException(
+                        "Save VM call stack frames do not match active episode scripts.");
                 }
                 stream.Position = vmStart;
                 // Stop every old channel once VM pre-check passes so BGM/SE from
@@ -2761,7 +2766,7 @@ namespace Higurashi.IOS.Runtime
                 if (!hasProvenOwnership &&
                     _runtime.Memory.GetGlobalFlag("GFlag_GameClear") != 0)
                 {
-                    throw new InvalidDataException(
+                    throw new SaveEpisodeMismatchException(
                         "Legacy shared-script save without HHE0 cannot prove episode ownership for GFlag_GameClear.");
                 }
                 _host.ApplySettings(_runtime.Memory, reloadVisualAssets: false);

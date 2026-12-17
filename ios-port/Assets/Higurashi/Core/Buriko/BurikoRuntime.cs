@@ -275,13 +275,220 @@ namespace Higurashi.IOS.Buriko
                     return false;
                 }
 
-                if (container == null || frame.Position < 0 || frame.Position > container.Data.Length)
+                if (container == null || !IsValidFrameLocation(container, frame))
                 {
                     return false;
                 }
             }
 
             return true;
+        }
+
+        private static bool IsValidFrameLocation(
+            CompiledScriptContainer container,
+            BurikoFrameSnapshot frame)
+        {
+            if (container == null ||
+                frame.Position < 0 ||
+                frame.Position > container.Data.Length)
+            {
+                return false;
+            }
+
+            var blockStart = FindContainingBlockStart(container, frame.Position);
+            using (var stream = new MemoryStream(container.Data, false))
+            using (var reader = new BinaryReader(stream, Encoding.UTF8, true))
+            {
+                stream.Position = blockStart;
+                var sawLineMarker = false;
+                var latestLineNumber = -1;
+                while (stream.Position < frame.Position)
+                {
+                    if (!TrySkipCommand(reader, out var hasLine, out var lineNumber))
+                    {
+                        return false;
+                    }
+
+                    if (hasLine)
+                    {
+                        sawLineMarker = true;
+                        latestLineNumber = lineNumber;
+                    }
+                }
+
+                if (stream.Position != frame.Position)
+                {
+                    return false;
+                }
+
+                if (sawLineMarker && latestLineNumber != frame.LineNumber)
+                {
+                    return false;
+                }
+
+                if (frame.Position < container.Data.Length &&
+                    !TrySkipCommand(reader, out _, out _))
+                {
+                    return false;
+                }
+
+                return true;
+            }
+        }
+
+        private static int FindContainingBlockStart(
+            CompiledScriptContainer container,
+            long position)
+        {
+            var bestOffset = 0;
+            foreach (var offset in container.Blocks.Values)
+            {
+                if (offset <= position && offset > bestOffset)
+                {
+                    bestOffset = offset;
+                }
+            }
+
+            return bestOffset;
+        }
+
+        private static bool TrySkipCommand(
+            BinaryReader reader,
+            out bool hasLineNumber,
+            out int lineNumber)
+        {
+            hasLineNumber = false;
+            lineNumber = 0;
+            try
+            {
+                if (reader.BaseStream.Length - reader.BaseStream.Position < sizeof(short))
+                {
+                    return false;
+                }
+
+                var command = reader.ReadInt16();
+                switch (command)
+                {
+                    case 0:
+                        return true;
+                    case 1:
+                        lineNumber = reader.ReadInt32();
+                        hasLineNumber = true;
+                        return true;
+                    case 2:
+                        return TrySkipOperation(reader, 0);
+                    case 3:
+                        if (!TrySkipValue(reader, 0))
+                        {
+                            return false;
+                        }
+                        reader.ReadInt32();
+                        return true;
+                    case 4:
+                        reader.ReadString();
+                        reader.ReadString();
+                        return TrySkipValue(reader, 0);
+                    case 5:
+                        return TrySkipReference(reader, true, 0) &&
+                               TrySkipValue(reader, 0);
+                    case 6:
+                        reader.ReadInt32();
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool TrySkipOperation(BinaryReader reader, int depth)
+        {
+            if (depth > 64)
+            {
+                return false;
+            }
+
+            var operationCode = reader.ReadInt16();
+            var specification = BurikoOperationCatalog.Get(operationCode);
+            var argCount = specification.Signature.Length;
+            for (var i = 0; i < argCount; i++)
+            {
+                if (!TrySkipValue(reader, depth + 1))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool TrySkipValue(BinaryReader reader, int depth)
+        {
+            if (depth > 64)
+            {
+                return false;
+            }
+
+            var type = reader.ReadInt16();
+            switch (type)
+            {
+                case 1:
+                    return true;
+                case 2:
+                    reader.ReadInt32();
+                    return true;
+                case 3:
+                    reader.ReadString();
+                    return true;
+                case 4:
+                    reader.ReadBoolean();
+                    return true;
+                case 5:
+                    return TrySkipReferenceBody(reader, depth + 1);
+                case 6:
+                    return TrySkipOperation(reader, depth + 1);
+                case 8:
+                    reader.ReadInt16();
+                    return TrySkipValue(reader, depth + 1) &&
+                           TrySkipValue(reader, depth + 1);
+                default:
+                    return false;
+            }
+        }
+
+        private static bool TrySkipReference(BinaryReader reader, bool expectMarker, int depth)
+        {
+            if (depth > 64)
+            {
+                return false;
+            }
+
+            if (expectMarker && reader.ReadInt16() != 5)
+            {
+                return false;
+            }
+
+            return TrySkipReferenceBody(reader, depth + 1);
+        }
+
+        private static bool TrySkipReferenceBody(BinaryReader reader, int depth)
+        {
+            if (depth > 64)
+            {
+                return false;
+            }
+
+            reader.ReadString();
+            if (!TrySkipValue(reader, depth + 1))
+            {
+                return false;
+            }
+
+            var hasMember = reader.ReadBoolean();
+            return !hasMember || TrySkipReference(reader, true, depth + 1);
         }
 
         private static bool IsValidPersistedBlockReason(int rawBlockReason)

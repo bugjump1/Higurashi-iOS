@@ -97,6 +97,7 @@ internal static class Program
             BurikoMemoryMergeSessionGlobalFlagsAllowsRedBlueBoxReset,
             BurikoPersistentProgressMetadataExposesCallStackAndScriptMembership,
             BurikoPersistentProgressRejectsOutOfRangeFrameAndInvalidBlockReason,
+            BurikoValidateFramesRejectsMidInstructionAndMismatchedLineOffsets,
             TipsVisibilityPolicyCountModelDomainsAreDisjointAcrossEpisodes,
             TipsVisibilityPolicyEpisodeOwnershipDistinguishesCrossAndSameEpisodeSaves,
             TimelineCopyAllAndRestoreAllPreserveItemsAndCursor,
@@ -2887,6 +2888,107 @@ internal static class Program
                 Directory.Delete(tempDir, true);
             }
         }
+    }
+
+    private static void BurikoValidateFramesRejectsMidInstructionAndMismatchedLineOffsets()
+    {
+        BurikoOperationCatalog.ConfigureForEpisode(1);
+        // Build two distinct "flow" scripts representing different episode ViewTipsDisplay bytecode.
+        var ep08FlowBytes = BuildBytecode(writer =>
+        {
+            writer.Write((short)1); // SetLine 75
+            writer.Write(75);
+            WriteOperation(writer, 10, () => WriteIntValue(writer, 500)); // Wait(500)
+            writer.Write((short)1); // SetLine 76
+            writer.Write(76);
+            WriteOperation(writer, 11, () => { }); // WaitForInput
+            writer.Write((short)0); // Return
+        });
+        var ep07FlowBytes = BuildBytecode(writer =>
+        {
+            writer.Write((short)1); // SetLine 12
+            writer.Write(12);
+            // Longer string operation so EP08's pause offset lands mid-instruction in EP07.
+            WriteOperation(writer, 17, () =>
+            {
+                WriteStringValue(writer, "Narrator");
+                WriteStringValue(writer, "EP07 different instruction layout padding text");
+                WriteStringValue(writer, "Narrator");
+                WriteStringValue(writer, "EP07 different instruction layout padding text");
+                WriteIntValue(writer, 0);
+            });
+            writer.Write((short)0);
+        });
+
+        var ep08Repo = new DictionaryScriptRepository(("flow", BuildSingleBlockContainer(ep08FlowBytes)));
+        var ep07Repo = new DictionaryScriptRepository(("flow", BuildSingleBlockContainer(ep07FlowBytes)));
+
+        var host = new CapturingHost();
+        var runtime = new BurikoRuntime(ep08Repo, host);
+        runtime.Start("flow");
+        Equal(BurikoBlockReason.WaitForTime, runtime.RunUntilBlocked());
+        runtime.AdvanceTime(500);
+        Equal(BurikoBlockReason.WaitForInput, runtime.RunUntilBlocked());
+
+        byte[] persisted;
+        using (var ms = new MemoryStream())
+        {
+            runtime.WritePersistentState(ms);
+            persisted = ms.ToArray();
+        }
+
+        using (var readMs = new MemoryStream(persisted, false))
+        {
+            True(BurikoRuntime.TryReadPersistentProgressFlags(
+                readMs, "GTotalTips",
+                out _, out _, out _, out _,
+                out var frames, out _, out _));
+
+            // Same episode passes exact instruction-boundary + line check.
+            True(BurikoRuntime.ValidateFramesAgainstRepository(frames, ep08Repo));
+
+            // Cross-episode flow where offset falls mid-instruction is rejected.
+            True(!BurikoRuntime.ValidateFramesAgainstRepository(frames, ep07Repo));
+
+            // Mid-instruction offset within same script is rejected.
+            var midInstruction = new[]
+            {
+                new BurikoFrameSnapshot("flow", frames[0].Position - 1, frames[0].LineNumber)
+            };
+            True(!BurikoRuntime.ValidateFramesAgainstRepository(midInstruction, ep08Repo));
+
+            // Valid instruction boundary with a line number never seen in the block is rejected.
+            var wrongLine = new[]
+            {
+                new BurikoFrameSnapshot("flow", frames[0].Position, 999)
+            };
+            True(!BurikoRuntime.ValidateFramesAgainstRepository(wrongLine, ep08Repo));
+
+            // Block entry (position == blockStart) allows a previous section's line number.
+            var blockEntry = new[]
+            {
+                new BurikoFrameSnapshot("flow", 0, 999)
+            };
+            True(BurikoRuntime.ValidateFramesAgainstRepository(blockEntry, ep08Repo));
+        }
+    }
+
+    private static CompiledScriptContainer BuildSingleBlockContainer(byte[] bytecode)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, true))
+        {
+            writer.Write(Encoding.ASCII.GetBytes("MGSC"));
+            writer.Write(1);
+            writer.Write(1);
+            writer.Write(0);
+            writer.Write(bytecode.Length);
+            writer.Write("main");
+            writer.Write(0);
+            writer.Write(bytecode);
+        }
+        stream.Position = 0;
+        return CompiledScriptContainer.Read(stream);
     }
 
     private static void TipsVisibilityPolicyCountModelDomainsAreDisjointAcrossEpisodes()
