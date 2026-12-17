@@ -1476,9 +1476,9 @@ namespace Higurashi.IOS.Runtime
                     }
 
                     // Legacy saves without HHE0 whose call stack only contains shared
-                    // control scripts (flow/init/&*) cannot prove which episode they
-                    // belong to; do not auto-promote permanent unlocks from them.
-                    if (!HasProvenEpisodeOwnership(frames, hostSummary, activeEpisode))
+                    // control scripts (flow/init/&*) must carry episode-unique progress
+                    // evidence to prove ownership before promoting permanent unlocks.
+                    if (!HasProvenEpisodeOwnership(frames, hostSummary, globalFlags, activeEpisode))
                     {
                         return false;
                     }
@@ -1528,11 +1528,29 @@ namespace Higurashi.IOS.Runtime
         private static bool HasProvenEpisodeOwnership(
             IReadOnlyList<BurikoFrameSnapshot> frames,
             UnityBurikoHost.PersistedHostStateSummary hostSummary,
+            IReadOnlyDictionary<string, int> globalFlags,
             int activeEpisode)
         {
-            if (hostSummary.HasEpisodeId)
+            return HasProvenEpisodeOwnership(
+                frames,
+                hostSummary.HasEpisodeId,
+                hostSummary.EpisodeNumber,
+                hostSummary.FragmentChapterVisible || hostSummary.FragmentListVisible,
+                globalFlags,
+                activeEpisode);
+        }
+
+        private static bool HasProvenEpisodeOwnership(
+            IReadOnlyList<BurikoFrameSnapshot> frames,
+            bool hasEpisodeId,
+            int episodeNumber,
+            bool fragmentUiVisible,
+            IReadOnlyDictionary<string, int> globalFlags,
+            int activeEpisode)
+        {
+            if (hasEpisodeId)
             {
-                return hostSummary.EpisodeNumber == activeEpisode;
+                return episodeNumber == activeEpisode;
             }
 
             if (HasEpisodeSpecificScript(frames))
@@ -1540,8 +1558,13 @@ namespace Higurashi.IOS.Runtime
                 return true;
             }
 
-            return activeEpisode == 8 &&
-                   (hostSummary.FragmentChapterVisible || hostSummary.FragmentListVisible);
+            if (activeEpisode == 8 && fragmentUiVisible)
+            {
+                return true;
+            }
+
+            return TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(
+                globalFlags, activeEpisode);
         }
 
         private static bool HasEpisodeSpecificScript(IReadOnlyList<BurikoFrameSnapshot> frames)
@@ -1578,42 +1601,7 @@ namespace Higurashi.IOS.Runtime
             IReadOnlyDictionary<string, int> globalFlags,
             int activeEpisode)
         {
-            if (globalFlags == null || globalFlags.Count == 0)
-            {
-                return false;
-            }
-
-            for (var ep = 1; ep <= 4; ep++)
-            {
-                if (ep == activeEpisode)
-                {
-                    continue;
-                }
-
-                var flagName = TipsVisibilityPolicy.GlobalDayFlagName(ep);
-                if (globalFlags.TryGetValue(flagName, out var value) && value > 0)
-                {
-                    return true;
-                }
-            }
-
-            if (globalFlags.TryGetValue("GTotalTips", out var totalTips) && totalTips > 0)
-            {
-                if (!TipsVisibilityPolicy.UsesCountModel(activeEpisode))
-                {
-                    return true;
-                }
-
-                var minForEpisode = TipsVisibilityPolicy.MinNonZeroGlobalProgress(activeEpisode);
-                var maxForEpisode = TipsVisibilityPolicy.FullGlobalProgress(activeEpisode);
-                if ((minForEpisode > 0 && totalTips < minForEpisode) ||
-                    (maxForEpisode > 0 && totalTips > maxForEpisode))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(globalFlags, activeEpisode);
         }
 
         private SaveSurface ResolvePersistedSaveSurface(
@@ -2589,7 +2577,14 @@ namespace Higurashi.IOS.Runtime
                         slot, out loadedTimeline, out loadedTimelineChapter);
                     if (recoveredInfo == null)
                     {
-                        RestoreCheckpoint(returnCheckpoint, preserveSessionGlobals: false);
+                        RestoreLoadRollbackState(
+                            returnCheckpoint,
+                            previousTimelineItems,
+                            previousTimelineCursor,
+                            previousTimelineChapter,
+                            previousTipsReturn,
+                            previousStandaloneTipsReturn,
+                            previousBonusReturn);
                         ShowToast("该存档不是可恢复的剧情状态，且没有其他有效存档");
                         HigurashiDiagnosticLog.Warning("Load",
                             "Rejected non-story save slot=" + slot);
@@ -2655,12 +2650,14 @@ namespace Higurashi.IOS.Runtime
             {
                 try
                 {
-                    _timeline.RestoreAll(previousTimelineItems, previousTimelineCursor);
-                    _timelineChapterNumber = previousTimelineChapter;
-                    _tipsLibraryReturnCheckpoint = previousTipsReturn;
-                    _standaloneTipsTitleCheckpoint = previousStandaloneTipsReturn;
-                    _bonusContentReturnCheckpoint = previousBonusReturn;
-                    RestoreCheckpoint(returnCheckpoint, preserveSessionGlobals: false);
+                    RestoreLoadRollbackState(
+                        returnCheckpoint,
+                        previousTimelineItems,
+                        previousTimelineCursor,
+                        previousTimelineChapter,
+                        previousTipsReturn,
+                        previousStandaloneTipsReturn,
+                        previousBonusReturn);
                 }
                 catch
                 {
@@ -2669,8 +2666,47 @@ namespace Higurashi.IOS.Runtime
                 Debug.LogWarning("Unable to load game: " + exception);
                 HigurashiDiagnosticLog.Warning("Load",
                     "Load failed slot=" + slot + " " + exception.Message);
-                ShowToast("存档损坏或版本不兼容");
+                ShowToast(LoadFailedToastMessage(exception));
             }
+        }
+
+        private void RestoreLoadRollbackState(
+            RuntimeCheckpoint returnCheckpoint,
+            RuntimeCheckpoint[] previousTimelineItems,
+            int previousTimelineCursor,
+            int previousTimelineChapter,
+            RuntimeCheckpoint previousTipsReturn,
+            RuntimeCheckpoint previousStandaloneTipsReturn,
+            RuntimeCheckpoint previousBonusReturn)
+        {
+            try
+            {
+                RestoreCheckpoint(returnCheckpoint, preserveSessionGlobals: false);
+            }
+            finally
+            {
+                // RestoreCheckpoint overwrites _timelineChapterNumber with the VM's
+                // chapter; reapply the caller's original timeline & return snapshots
+                // afterwards so both rejection and mid-commit failures roll back losslessly.
+                _timeline.RestoreAll(previousTimelineItems, previousTimelineCursor);
+                _timelineChapterNumber = previousTimelineChapter;
+                _tipsLibraryReturnCheckpoint = previousTipsReturn;
+                _standaloneTipsTitleCheckpoint = previousStandaloneTipsReturn;
+                _bonusContentReturnCheckpoint = previousBonusReturn;
+            }
+        }
+
+        private static string LoadFailedToastMessage(Exception exception)
+        {
+            var message = exception == null ? null : exception.Message;
+            if (!string.IsNullOrEmpty(message) &&
+                (message.IndexOf("episode", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 message.IndexOf("ownership", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                return "该存档不属于当前篇章或无法确认归属";
+            }
+
+            return "存档损坏或版本不兼容";
         }
 
         private void RestoreSaveGame(
@@ -2715,14 +2751,18 @@ namespace Higurashi.IOS.Runtime
                 // (which would discard the HHP4 _lastRealBackgroundAspect).
                 _host.ApplySettings(_runtime.Memory, reloadVisualAssets: false);
                 _host.ReadPersistentState(stream, _runtime.Memory);
-                if (!_host.LastRestoredStateHadEpisodeId &&
-                    !HasEpisodeSpecificScript(vmFrames) &&
-                    !(activeEpisode == 8 &&
-                      (_host.FragmentChapterVisible || _host.FragmentListVisible)) &&
+                var hasProvenOwnership = HasProvenEpisodeOwnership(
+                    vmFrames,
+                    _host.LastRestoredStateHadEpisodeId,
+                    activeEpisode,
+                    _host.FragmentChapterVisible || _host.FragmentListVisible,
+                    vmGlobals,
+                    activeEpisode);
+                if (!hasProvenOwnership &&
                     _runtime.Memory.GetGlobalFlag("GFlag_GameClear") != 0)
                 {
                     throw new InvalidDataException(
-                        "Legacy shared-script save without HHE0 cannot prove ownership for GFlag_GameClear.");
+                        "Legacy shared-script save without HHE0 cannot prove episode ownership for GFlag_GameClear.");
                 }
                 _host.ApplySettings(_runtime.Memory, reloadVisualAssets: false);
                 loadedTimelineChapter = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
@@ -3064,7 +3104,7 @@ namespace Higurashi.IOS.Runtime
                     return false;
                 }
 
-                if (!HasProvenEpisodeOwnership(frames, hostSummary, activeEpisode))
+                if (!HasProvenEpisodeOwnership(frames, hostSummary, globalFlags, activeEpisode))
                 {
                     return false;
                 }

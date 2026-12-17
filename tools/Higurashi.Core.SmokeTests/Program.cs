@@ -98,6 +98,7 @@ internal static class Program
             BurikoPersistentProgressMetadataExposesCallStackAndScriptMembership,
             BurikoPersistentProgressRejectsOutOfRangeFrameAndInvalidBlockReason,
             TipsVisibilityPolicyCountModelDomainsAreDisjointAcrossEpisodes,
+            TipsVisibilityPolicyEpisodeOwnershipDistinguishesCrossAndSameEpisodeSaves,
             TimelineCopyAllAndRestoreAllPreserveItemsAndCursor,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
@@ -2906,6 +2907,58 @@ internal static class Program
         True(TipsVisibilityPolicy.FullGlobalProgress(5) < TipsVisibilityPolicy.MinNonZeroGlobalProgress(6));
         True(TipsVisibilityPolicy.FullGlobalProgress(6) < TipsVisibilityPolicy.MinNonZeroGlobalProgress(7));
         True(TipsVisibilityPolicy.FullGlobalProgress(7) < TipsVisibilityPolicy.MinNonZeroGlobalProgress(8));
+    }
+
+    private static void TipsVisibilityPolicyEpisodeOwnershipDistinguishesCrossAndSameEpisodeSaves()
+    {
+        // Forward and reverse cross-episode legacy shared-script saves are rejected.
+        var ep05Cleared = new Dictionary<string, int> { ["GTotalTips"] = 23, ["GFlag_GameClear"] = 1 };
+        var ep06Cleared = new Dictionary<string, int> { ["GTotalTips"] = 38, ["GFlag_GameClear"] = 1 };
+        var ep07Cleared = new Dictionary<string, int> { ["GTotalTips"] = 51, ["GFlag_GameClear"] = 1 };
+        var ep08Cleared = new Dictionary<string, int> { ["GTotalTips"] = 52, ["GFlag_GameClear"] = 1 };
+
+        True(TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep05Cleared, 6));
+        True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep05Cleared, 6));
+        True(TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep06Cleared, 7));
+        True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep06Cleared, 7));
+        True(TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep07Cleared, 8));
+        True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep07Cleared, 8));
+        True(TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep07Cleared, 6));
+        True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep07Cleared, 6));
+        True(TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep05Cleared, 1));
+        True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep05Cleared, 1));
+
+        // Same-episode legacy saves carry positive unique progress evidence.
+        True(!TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep05Cleared, 5));
+        True(TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep05Cleared, 5));
+        True(!TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep06Cleared, 6));
+        True(TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep06Cleared, 6));
+        True(!TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep07Cleared, 7));
+        True(TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep07Cleared, 7));
+        True(!TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep08Cleared, 8));
+        True(TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep08Cleared, 8));
+
+        // EP01-04 day flags identify their own episode and reject other episodes.
+        var ep01Progress = new Dictionary<string, int> { ["GOnikakushiDay"] = 15, ["GFlag_GameClear"] = 1 };
+        True(!TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep01Progress, 1));
+        True(TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep01Progress, 1));
+        True(TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep01Progress, 2));
+        True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep01Progress, 2));
+        True(TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ep01Progress, 6));
+        True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ep01Progress, 6));
+
+        // Mixed foreign + active flags are rejected even if the active flag is in range.
+        var mixedFlags = new Dictionary<string, int> { ["GOnikakushiDay"] = 5, ["GTotalTips"] = 38 };
+        True(TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(mixedFlags, 6));
+        True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(mixedFlags, 6));
+
+        // Zero-evidence GFlag_GameClear saves cannot prove ownership for any episode.
+        var ambiguousClear = new Dictionary<string, int> { ["GTotalTips"] = 0, ["GFlag_GameClear"] = 1 };
+        for (var ep = 1; ep <= 8; ep++)
+        {
+            True(!TipsVisibilityPolicy.HasForeignEpisodeProgressFlag(ambiguousClear, ep));
+            True(!TipsVisibilityPolicy.HasActiveEpisodeUniqueProgressFlag(ambiguousClear, ep));
+        }
     }
 
     private static void TimelineCopyAllAndRestoreAllPreserveItemsAndCursor()

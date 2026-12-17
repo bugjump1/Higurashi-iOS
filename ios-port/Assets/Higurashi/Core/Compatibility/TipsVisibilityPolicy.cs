@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace Higurashi.IOS.Compatibility
@@ -268,6 +269,87 @@ namespace Higurashi.IOS.Compatibility
                 case 8: return 52;
                 default: return 0;
             }
+        }
+
+        /// <summary>
+        /// 检查全局旗标中是否包含明确属于其他篇章的进度旗标（用于拦截跨篇旧档）。
+        /// </summary>
+        public static bool HasForeignEpisodeProgressFlag(
+            IReadOnlyDictionary<string, int> globalFlags,
+            int activeEpisode)
+        {
+            if (globalFlags == null || globalFlags.Count == 0)
+            {
+                return false;
+            }
+
+            for (var ep = 1; ep <= 4; ep++)
+            {
+                if (ep == activeEpisode)
+                {
+                    continue;
+                }
+
+                var flagName = GlobalDayFlagName(ep);
+                if (globalFlags.TryGetValue(flagName, out var value) && value > 0)
+                {
+                    return true;
+                }
+            }
+
+            if (globalFlags.TryGetValue("GTotalTips", out var totalTips) && totalTips > 0)
+            {
+                if (!UsesCountModel(activeEpisode))
+                {
+                    return true;
+                }
+
+                var minForEpisode = MinNonZeroGlobalProgress(activeEpisode);
+                var maxForEpisode = FullGlobalProgress(activeEpisode);
+                if ((minForEpisode > 0 && totalTips < minForEpisode) ||
+                    (maxForEpisode > 0 && totalTips > maxForEpisode))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 检查全局旗标是否包含本篇独有的非零进度证据且不含任何异篇进度旗标：
+        /// - EP01–04：本篇专属 G&lt;篇名&gt;Day &gt; 0；
+        /// - EP05–08：GTotalTips 严格落在本篇互不重叠的非零全局域内
+        ///   （EP05=1..23、EP06=25..38、EP07=39..51、EP08=52）。
+        /// 用于识别无 HHE0 的同篇旧版共享脚本（flow）存档，同时保持对跨篇及零证据档的拦截。
+        /// </summary>
+        public static bool HasActiveEpisodeUniqueProgressFlag(
+            IReadOnlyDictionary<string, int> globalFlags,
+            int activeEpisode)
+        {
+            if (globalFlags == null || globalFlags.Count == 0 ||
+                HasForeignEpisodeProgressFlag(globalFlags, activeEpisode))
+            {
+                return false;
+            }
+
+            if (!UsesCountModel(activeEpisode))
+            {
+                var dayFlag = GlobalDayFlagName(activeEpisode);
+                return globalFlags.TryGetValue(dayFlag, out var dayValue) && dayValue > 0;
+            }
+
+            if (!globalFlags.TryGetValue("GTotalTips", out var totalTips) || totalTips <= 0)
+            {
+                return false;
+            }
+
+            var minForEpisode = MinNonZeroGlobalProgress(activeEpisode);
+            var maxForEpisode = FullGlobalProgress(activeEpisode);
+            return minForEpisode > 0 &&
+                   maxForEpisode >= minForEpisode &&
+                   totalTips >= minForEpisode &&
+                   totalTips <= maxForEpisode;
         }
 
         /// <summary>
