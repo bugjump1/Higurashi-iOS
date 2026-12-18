@@ -122,6 +122,7 @@ namespace Higurashi.IOS.Runtime.Buriko
         private string _fragmentStyle = string.Empty;
         private Texture2D _windowBackgroundTexture;
         private string _windowBackgroundName = string.Empty;
+        private readonly MoviePlaybackSession _movieSession = new MoviePlaybackSession();
         private HigurashiFragmentCatalog _fragmentCatalog = HigurashiFragmentCatalog.Empty;
         private HigurashiTipsCatalog _tipsCatalog = HigurashiTipsCatalog.Empty;
         private bool _fragmentChapterVisible;
@@ -529,6 +530,22 @@ namespace Higurashi.IOS.Runtime.Buriko
             UpdateWindowTransition();
             UpdateFragmentTransition();
             UpdateLipSync();
+            UpdateMoviePrepareWatchdog();
+        }
+
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            _movieSession.SetAppPaused(pauseStatus);
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            _movieSession.SetFocusLost(!hasFocus);
+        }
+
+        private void OnDestroy()
+        {
+            CancelActiveMovie();
         }
 
         public bool ConsumeCompletedBlockingAnimation()
@@ -626,6 +643,7 @@ namespace Higurashi.IOS.Runtime.Buriko
         public void ApplyAudioSettings()
         {
             _audio?.SetBgmMasterVolume((_settings?.bgmVolume ?? 100) / 100f);
+            ApplyMovieAudioVolume();
         }
 
         public bool ReplayHistoryVoice(int index)
@@ -1454,6 +1472,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             TitleVisible = false;
             CreditsVisible = false;
             CreditsPage = 0;
+            CancelActiveMovie();
             EndrollVisible = false;
             _hasEndrollSavedUiState = false;
             ChapterPreviewVisible = false;
@@ -1504,6 +1523,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             TitleVisible = false;
             CreditsVisible = false;
             CreditsPage = 0;
+            CancelActiveMovie();
             EndrollVisible = false;
             _hasEndrollSavedUiState = false;
             ChapterPreviewVisible = false;
@@ -2126,8 +2146,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                 return false;
             }
 
-            _videoPlayer.Stop();
-            FinishMovie();
+            FinishMovie("user-skip");
             return true;
         }
 
@@ -2962,11 +2981,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                 InterfaceEnabled = true;
             }
             HistoryVisible = false;
-            if (MovieVisible && _videoPlayer != null)
-            {
-                _videoPlayer.Stop();
-            }
-            MovieVisible = false;
+            CancelActiveMovie();
             // 图层纹理延后至此加载：守卫来源与原版 X 换算元数据已在尾部块中读出。
             var restoredBackgroundSet = memory.GetGlobalFlag("GBackgroundSet");
             foreach (var pair in _layers)
@@ -3525,11 +3540,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             Speaker = snapshot.Speaker;
             Dialogue = snapshot.Dialogue;
             _dialogueRevealForced = true;
-            if (MovieVisible && _videoPlayer != null)
-            {
-                _videoPlayer.Stop();
-            }
-            MovieVisible = false;
+            CancelActiveMovie();
             SetWindowVisibilityImmediate(snapshot.WindowVisible);
             TitleVisible = snapshot.TitleVisible;
             if (TitleVisible)
@@ -3881,8 +3892,10 @@ namespace Higurashi.IOS.Runtime.Buriko
             _videoPlayer.Stop();
             _videoPlayer.source = VideoSource.Url;
             _videoPlayer.url = path;
+            var sessionId = _movieSession.BeginPrepare(path);
             MovieVisible = true;
-            HigurashiDiagnosticLog.Info("Movie", "Prepare " + safeName + " path=" + path);
+            HigurashiDiagnosticLog.Info("Movie", "Prepare session=" + sessionId +
+                " name=" + safeName + " path=" + path);
             // iOS may not have decoded the first frame when Play is called.
             // Prepare first and start only from prepareCompleted, otherwise
             // the script advances while the APIOnly texture stays empty.
@@ -3905,47 +3918,158 @@ namespace Higurashi.IOS.Runtime.Buriko
             return string.Empty;
         }
 
-        private void OnMoviePrepared(VideoPlayer player)
+        private void UpdateMoviePrepareWatchdog()
         {
-            if (!MovieVisible || player != _videoPlayer)
+            if (!MovieVisible || !_movieSession.TickPrepare(Time.unscaledDeltaTime))
             {
                 return;
             }
 
-            HigurashiDiagnosticLog.Info("Movie", "Prepared url=" + player.url +
+            var url = _videoPlayer == null ? _movieSession.ActiveUrl : _videoPlayer.url;
+            Debug.LogWarning("Movie prepare timed out url=" + url);
+            HigurashiDiagnosticLog.Warning("Movie",
+                "Prepare timeout session=" + _movieSession.SessionId +
+                " elapsed=" + _movieSession.PrepareElapsedSeconds.ToString("F2") +
+                "s url=" + url);
+            FinishMovie("prepare-timeout");
+        }
+
+        private void ApplyMovieAudioVolume()
+        {
+            if (_videoPlayer == null || !MovieVisible)
+            {
+                return;
+            }
+
+            ushort audioTrackCount;
+            bool canSetDirectAudioVolume;
+            bool isPrepared;
+            bool isDirectOutput;
+            try
+            {
+                isDirectOutput = _videoPlayer.audioOutputMode == VideoAudioOutputMode.Direct;
+                isPrepared = _videoPlayer.isPrepared;
+                audioTrackCount = _videoPlayer.audioTrackCount;
+                canSetDirectAudioVolume = _videoPlayer.canSetDirectAudioVolume;
+            }
+            catch (Exception exception)
+            {
+                HigurashiDiagnosticLog.Warning("Movie",
+                    "Unable to query VideoPlayer audio state: " + exception.Message);
+                return;
+            }
+
+            if (!MoviePlaybackPolicy.TryResolveDirectAudioControl(
+                    isDirectOutput,
+                    isPrepared,
+                    audioTrackCount,
+                    canSetDirectAudioVolume,
+                    _settings?.bgmVolume ?? 100,
+                    out var volume,
+                    out var mute,
+                    out var applyVolume))
+            {
+                return;
+            }
+
+            try
+            {
+                for (ushort track = 0; track < audioTrackCount; track++)
+                {
+                    _videoPlayer.SetDirectAudioMute(track, mute);
+                    if (applyVolume)
+                    {
+                        _videoPlayer.SetDirectAudioVolume(track, volume);
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                HigurashiDiagnosticLog.Warning("Movie",
+                    "Direct audio volume adjustment unavailable: " + exception.Message);
+            }
+        }
+
+        private void OnMoviePrepared(VideoPlayer player)
+        {
+            if (!MovieVisible || player != _videoPlayer ||
+                !_movieSession.TryMarkPrepared(player.url))
+            {
+                return;
+            }
+
+            HigurashiDiagnosticLog.Info("Movie", "Prepared session=" + _movieSession.SessionId +
+                " url=" + player.url +
                 " size=" + player.width + "x" + player.height +
                 " frames=" + player.frameCount);
+            ApplyMovieAudioVolume();
             player.Play();
         }
 
         private void OnMovieStarted(VideoPlayer player)
         {
-            HigurashiDiagnosticLog.Info("Movie", "Started url=" + player.url);
-        }
-
-        private void OnMovieEnded(VideoPlayer player)
-        {
-            FinishMovie();
-        }
-
-        private void OnMovieError(VideoPlayer player, string message)
-        {
-            Debug.LogWarning("Movie playback failed url=" + player.url + ": " + message);
-            HigurashiDiagnosticLog.Warning("Movie", "Playback failed url=" + player.url +
-                " message=" + message);
-            FinishMovie();
-        }
-
-        private void FinishMovie()
-        {
-            if (!MovieVisible)
+            if (!MovieVisible || player != _videoPlayer ||
+                !_movieSession.TryMarkStarted(player.url))
             {
                 return;
             }
 
-            _videoPlayer.Stop();
+            ApplyMovieAudioVolume();
+            HigurashiDiagnosticLog.Info("Movie", "Started session=" + _movieSession.SessionId +
+                " url=" + player.url);
+        }
+
+        private void OnMovieEnded(VideoPlayer player)
+        {
+            if (!MovieVisible || player != _videoPlayer ||
+                !_movieSession.TryAcceptPlaybackEvent(player.url))
+            {
+                return;
+            }
+
+            FinishMovie("completed");
+        }
+
+        private void OnMovieError(VideoPlayer player, string message)
+        {
+            if (!MovieVisible || player != _videoPlayer ||
+                !_movieSession.TryAcceptPlaybackEvent(player.url))
+            {
+                return;
+            }
+
+            Debug.LogWarning("Movie playback failed url=" + player.url + ": " + message);
+            HigurashiDiagnosticLog.Warning("Movie", "Playback failed session=" + _movieSession.SessionId +
+                " url=" + player.url + " message=" + message);
+            FinishMovie("error");
+        }
+
+        private void FinishMovie(string reason)
+        {
+            if (!_movieSession.TryFinish())
+            {
+                return;
+            }
+
+            if (_videoPlayer != null)
+            {
+                _videoPlayer.Stop();
+            }
             MovieVisible = false;
+            HigurashiDiagnosticLog.Info("Movie", "Finished session=" + _movieSession.SessionId +
+                " reason=" + reason);
             MovieFinished?.Invoke();
+        }
+
+        private void CancelActiveMovie()
+        {
+            var wasActive = _movieSession.IsActive || MovieVisible;
+            _movieSession.Cancel();
+            if (wasActive && _videoPlayer != null)
+            {
+                _videoPlayer.Stop();
+            }
+            MovieVisible = false;
         }
 
         private bool SetBackground(string textureName, BurikoMemory memory, bool clearLayers = true,

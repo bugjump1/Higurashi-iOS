@@ -105,6 +105,8 @@ internal static class Program
             BadEndingTrackingStateResetsOnReturnRewindAndAllowsRepeatedRetries,
             LipSyncPersistencePolicyNormalizesTransientFramesAndRespectsRestExpressions,
             ChapterNewTipsButtonAlwaysUsesScopeNewOnlyRegardlessOfLegacyScope,
+            MoviePlaybackSessionHandlesPrepareTimeoutStaleCallbacksAndPause,
+            MoviePlaybackPolicyResolvesDirectAudioVolumeAndMuteSafely,
             TimelineCopyAllAndRestoreAllPreserveItemsAndCursor,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
@@ -3396,6 +3398,105 @@ internal static class Program
         // Standalone global gallery remains unaffected by chapter-end button scope.
         True(TipsVisibilityPolicy.CountModelGlobalIncludes(
             TipsVisibilityPolicy.WindowBasis(7, 38), totalTips: 48, gameClear: false));
+    }
+
+    private static void MoviePlaybackSessionHandlesPrepareTimeoutStaleCallbacksAndPause()
+    {
+        var session = new MoviePlaybackSession(prepareTimeoutSeconds: 1.0f);
+
+        // 1. Normal prepare -> play -> long playback never times out -> single finish.
+        Equal(1, session.BeginPrepare("movies/op1.mp4"));
+        True(session.IsActive && session.IsPreparing);
+        True(!session.TickPrepare(0.2f));
+        True(session.TryMarkPrepared("movies/op1.mp4"));
+        True(!session.IsPreparing);
+        True(session.TryMarkStarted("movies/op1.mp4"));
+        for (var i = 0; i < 100; i++)
+        {
+            True(!session.TickPrepare(0.25f));
+        }
+        True(session.TryAcceptPlaybackEvent("movies/op1.mp4"));
+        True(session.TryFinish());
+        // Duplicate finish / late callback after finish is ignored.
+        True(!session.TryFinish());
+        True(!session.TryMarkPrepared("movies/op1.mp4"));
+        True(!session.TryAcceptPlaybackEvent("movies/op1.mp4"));
+
+        // 2. Prepare hangs -> foreground timer triggers timeout once -> late callback ignored.
+        Equal(2, session.BeginPrepare("movies/op2.mp4"));
+        True(!session.TickPrepare(0.25f));
+        True(!session.TickPrepare(0.25f));
+        True(!session.TickPrepare(0.25f));
+        True(session.TickPrepare(0.25f));
+        True(session.TryFinish());
+        True(!session.TryFinish());
+        True(!session.TryMarkPrepared("movies/op2.mp4"));
+        True(!session.TryAcceptPlaybackEvent("movies/op2.mp4"));
+
+        // 3. Background pause freezes prepare timer; huge resume delta is clamped.
+        Equal(3, session.BeginPrepare("movies/op3.mp4"));
+        session.SetAppPaused(true);
+        for (var i = 0; i < 20; i++)
+        {
+            True(!session.TickPrepare(0.25f));
+        }
+        session.SetAppPaused(false);
+        True(!session.TickPrepare(30.0f)); // Clamped to 0.25s, not immediate timeout!
+        True(session.PrepareElapsedSeconds < 0.5f);
+        // Skip during prepare finishes once cleanly.
+        True(session.TryFinish());
+        True(!session.TryFinish());
+
+        // 4. Two consecutive playbacks reject stale URL callbacks from prior playback.
+        Equal(4, session.BeginPrepare("movies/op4.mp4"));
+        True(!session.TryMarkPrepared("movies/op2.mp4"));
+        True(!session.TryAcceptPlaybackEvent("movies/op2.mp4"));
+        True(session.TryMarkPrepared("movies/op4.mp4"));
+        True(session.TryFinish());
+
+        // 5. Cancel (on load save / return to title) clears active state without firing finish.
+        Equal(5, session.BeginPrepare("movies/op5.mp4"));
+        session.Cancel();
+        True(!session.IsActive && !session.IsPreparing);
+        True(!session.TryFinish());
+    }
+
+    private static void MoviePlaybackPolicyResolvesDirectAudioVolumeAndMuteSafely()
+    {
+        // BGM 0%, 25%, 50%, 100% with Direct output, prepared, 1 audio track, volume supported.
+        True(MoviePlaybackPolicy.TryResolveDirectAudioControl(
+            true, true, 1, true, 0, out var v0, out var m0, out var a0));
+        Equal(0f, v0);
+        True(m0 && a0);
+
+        True(MoviePlaybackPolicy.TryResolveDirectAudioControl(
+            true, true, 1, true, 25, out var v25, out var m25, out var a25));
+        Equal(0.25f, v25);
+        True(!m25 && a25);
+
+        True(MoviePlaybackPolicy.TryResolveDirectAudioControl(
+            true, true, 1, true, 50, out var v50, out var m50, out var a50));
+        Equal(0.50f, v50);
+        True(!m50 && a50);
+
+        True(MoviePlaybackPolicy.TryResolveDirectAudioControl(
+            true, true, 1, true, 100, out var v100, out var m100, out var a100));
+        Equal(1.0f, v100);
+        True(!m100 && a100);
+
+        // No audio track or unprepared video safely skips adjustment.
+        True(!MoviePlaybackPolicy.TryResolveDirectAudioControl(
+            true, true, 0, true, 50, out _, out _, out _));
+        True(!MoviePlaybackPolicy.TryResolveDirectAudioControl(
+            true, false, 1, true, 50, out _, out _, out _));
+        True(!MoviePlaybackPolicy.TryResolveDirectAudioControl(
+            false, true, 1, true, 50, out _, out _, out _));
+
+        // Platform without canSetDirectAudioVolume still allows mute=true at BGM=0 and skips SetDirectAudioVolume.
+        True(MoviePlaybackPolicy.TryResolveDirectAudioControl(
+            true, true, 1, false, 0, out var vNoVol, out var mNoVol, out var aNoVol));
+        Equal(0f, vNoVol);
+        True(mNoVol && !aNoVol);
     }
 
     private static void TimelineCopyAllAndRestoreAllPreserveItemsAndCursor()

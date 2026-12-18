@@ -60,4 +60,172 @@ namespace Higurashi.IOS.Compatibility
                    value.IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0;
         }
     }
+
+    /// <summary>
+    /// Tracks OP movie prepare-phase watchdog state, foreground pause gating,
+    /// stale-callback filtering, and single-fire completion semantics.
+    /// </summary>
+    public sealed class MoviePlaybackSession
+    {
+        public const float DefaultPrepareTimeoutSeconds = 12f;
+        public const float MaxForegroundTickDeltaSeconds = 0.25f;
+
+        private readonly float _prepareTimeoutSeconds;
+        private bool _isAppPaused;
+        private bool _isFocusLost;
+
+        public MoviePlaybackSession(float prepareTimeoutSeconds = DefaultPrepareTimeoutSeconds)
+        {
+            _prepareTimeoutSeconds = prepareTimeoutSeconds > 0f
+                ? prepareTimeoutSeconds
+                : DefaultPrepareTimeoutSeconds;
+        }
+
+        public int SessionId { get; private set; }
+        public string ActiveUrl { get; private set; } = string.Empty;
+        public bool IsActive { get; private set; }
+        public bool IsPreparing { get; private set; }
+        public float PrepareElapsedSeconds { get; private set; }
+        public bool IsBackgroundPaused => _isAppPaused || _isFocusLost;
+
+        public int BeginPrepare(string url)
+        {
+            SessionId++;
+            ActiveUrl = url ?? string.Empty;
+            IsActive = true;
+            IsPreparing = true;
+            PrepareElapsedSeconds = 0f;
+            return SessionId;
+        }
+
+        public void SetAppPaused(bool paused)
+        {
+            _isAppPaused = paused;
+        }
+
+        public void SetFocusLost(bool focusLost)
+        {
+            _isFocusLost = focusLost;
+        }
+
+        public bool TryMarkPrepared(string callbackUrl)
+        {
+            if (!IsActive || !IsPreparing || !MatchesActiveUrl(callbackUrl))
+            {
+                return false;
+            }
+
+            IsPreparing = false;
+            PrepareElapsedSeconds = 0f;
+            return true;
+        }
+
+        public bool TryMarkStarted(string callbackUrl)
+        {
+            if (!IsActive || !MatchesActiveUrl(callbackUrl))
+            {
+                return false;
+            }
+
+            IsPreparing = false;
+            PrepareElapsedSeconds = 0f;
+            return true;
+        }
+
+        public bool TryAcceptPlaybackEvent(string callbackUrl)
+        {
+            return IsActive && MatchesActiveUrl(callbackUrl);
+        }
+
+        public bool TickPrepare(float unscaledDeltaTime)
+        {
+            if (!IsActive || !IsPreparing || IsBackgroundPaused || unscaledDeltaTime <= 0f)
+            {
+                return false;
+            }
+
+            var clampedDelta = unscaledDeltaTime > MaxForegroundTickDeltaSeconds
+                ? MaxForegroundTickDeltaSeconds
+                : unscaledDeltaTime;
+            PrepareElapsedSeconds += clampedDelta;
+            return PrepareElapsedSeconds >= _prepareTimeoutSeconds;
+        }
+
+        public bool TryFinish()
+        {
+            if (!IsActive)
+            {
+                return false;
+            }
+
+            IsActive = false;
+            IsPreparing = false;
+            PrepareElapsedSeconds = 0f;
+            ActiveUrl = string.Empty;
+            return true;
+        }
+
+        public void Cancel()
+        {
+            IsActive = false;
+            IsPreparing = false;
+            PrepareElapsedSeconds = 0f;
+            ActiveUrl = string.Empty;
+        }
+
+        private bool MatchesActiveUrl(string callbackUrl)
+        {
+            if (string.IsNullOrEmpty(ActiveUrl) || string.IsNullOrEmpty(callbackUrl))
+            {
+                return true;
+            }
+
+            return string.Equals(ActiveUrl, callbackUrl, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    public static class MoviePlaybackPolicy
+    {
+        public static float NormalizeBgmVolume(int bgmVolumePercent)
+        {
+            if (bgmVolumePercent <= 0)
+            {
+                return 0f;
+            }
+            if (bgmVolumePercent >= 100)
+            {
+                return 1f;
+            }
+            return bgmVolumePercent / 100f;
+        }
+
+        public static bool ShouldMuteMovie(float normalizedVolume)
+        {
+            return normalizedVolume <= 0.0001f;
+        }
+
+        public static bool TryResolveDirectAudioControl(
+            bool isDirectOutput,
+            bool isPrepared,
+            ushort audioTrackCount,
+            bool canSetDirectAudioVolume,
+            int bgmVolumePercent,
+            out float volume,
+            out bool mute,
+            out bool applyVolume)
+        {
+            volume = 0f;
+            mute = false;
+            applyVolume = false;
+            if (!isDirectOutput || !isPrepared || audioTrackCount == 0)
+            {
+                return false;
+            }
+
+            volume = NormalizeBgmVolume(bgmVolumePercent);
+            mute = ShouldMuteMovie(volume);
+            applyVolume = canSetDirectAudioVolume;
+            return true;
+        }
+    }
 }
