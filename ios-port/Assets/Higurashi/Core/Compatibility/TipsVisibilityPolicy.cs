@@ -38,6 +38,15 @@ namespace Higurashi.IOS.Compatibility
             return allUnlocked ? ChapterScreenTipsModeAll : ChapterScreenTipsModeNew;
         }
 
+        /// <summary>
+        /// 章末页面“新的 TIPS”按钮可用性始终固定按 ScopeNewOnly 判定，
+        /// 不依赖旧版 HHT7 存档恢复出的 _tipsScope 值。
+        /// </summary>
+        public static int ScopeForChapterNewTipsButton()
+        {
+            return ScopeNewOnly;
+        }
+
         public static bool UsesCountModel(int episode)
         {
             return episode >= 5;

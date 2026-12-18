@@ -820,7 +820,7 @@ namespace Higurashi.IOS.Runtime
             {
                 ShowToast("已自动保存本章节进度");
             }
-            var entries = _host.GetVisibleTips(_runtime.Memory);
+            var entries = _host.GetNewChapterTips(_runtime.Memory);
             var width = Mathf.Min(safe.width * 0.34f, 470f * scale);
             var height = 62f * scale;
             var gap = 22f * scale;

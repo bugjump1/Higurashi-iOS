@@ -121,4 +121,46 @@ namespace Higurashi.IOS.Persistence
             _savedChapter = savedChapter < 0 ? -1 : savedChapter;
         }
     }
+
+    /// <summary>
+    /// Resolves stable resting vs. persisted texture names for lip-sync layers
+    /// without altering the binary save format or mutating non-lip-sync layers.
+    /// </summary>
+    public static class LipSyncPersistencePolicy
+    {
+        public static string ResolveRestTextureName(
+            string textureName,
+            string lipSyncBaseName,
+            string lipSyncRestName,
+            bool lipSyncEnabled)
+        {
+            if (string.IsNullOrEmpty(lipSyncBaseName))
+            {
+                return textureName ?? string.Empty;
+            }
+
+            if (lipSyncEnabled || string.IsNullOrEmpty(lipSyncRestName))
+            {
+                return lipSyncBaseName + "0";
+            }
+
+            return lipSyncRestName;
+        }
+
+        public static string ResolvePersistedTextureName(
+            string textureName,
+            string lipSyncBaseName,
+            string lipSyncRestName,
+            int lipSyncFrame,
+            bool lipSyncEnabled)
+        {
+            if (string.IsNullOrEmpty(lipSyncBaseName) || lipSyncFrame == 0)
+            {
+                return textureName ?? string.Empty;
+            }
+
+            return ResolveRestTextureName(
+                textureName, lipSyncBaseName, lipSyncRestName, lipSyncEnabled);
+        }
+    }
 }

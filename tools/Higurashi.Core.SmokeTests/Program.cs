@@ -103,6 +103,8 @@ internal static class Program
             ChapterCompletionAutoSaveTrackerDedupesVisitAndResetsAcrossLifecycles,
             ChapterJumpUnlockProgressClampsAtEpisodeCountAcrossAllEpisodes,
             BadEndingTrackingStateResetsOnReturnRewindAndAllowsRepeatedRetries,
+            LipSyncPersistencePolicyNormalizesTransientFramesAndRespectsRestExpressions,
+            ChapterNewTipsButtonAlwaysUsesScopeNewOnlyRegardlessOfLegacyScope,
             TimelineCopyAllAndRestoreAllPreserveItemsAndCursor,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
@@ -3318,6 +3320,82 @@ internal static class Program
         // EP07 converging branch never triggers bad-ending choice logic.
         True(!BadEndingChoicePolicy.IsBadEndingChoice(7, "_mina_002_1", 0));
         True(!BadEndingChoicePolicy.IsBadEndingChoice(7, "_mina_002_1", 1));
+    }
+
+    private static void LipSyncPersistencePolicyNormalizesTransientFramesAndRespectsRestExpressions()
+    {
+        // Resting frame 0 stays unchanged.
+        Equal("sprite/re1a_def_a1_0", LipSyncPersistencePolicy.ResolvePersistedTextureName(
+            "sprite/re1a_def_a1_0", "sprite/re1a_def_a1_", "sprite/re1a_def_a1_0",
+            lipSyncFrame: 0, lipSyncEnabled: true));
+
+        // Transient mouth-open frames 1 and 2 persist back to stable frame 0 when lip-sync is on.
+        Equal("sprite/re1a_def_a1_0", LipSyncPersistencePolicy.ResolvePersistedTextureName(
+            "sprite/re1a_def_a1_1", "sprite/re1a_def_a1_", "sprite/re1a_def_a1_0",
+            lipSyncFrame: 1, lipSyncEnabled: true));
+        Equal("sprite/re1a_def_a1_0", LipSyncPersistencePolicy.ResolvePersistedTextureName(
+            "sprite/re1a_def_a1_2", "sprite/re1a_def_a1_", "sprite/re1a_def_a1_0",
+            lipSyncFrame: 2, lipSyncEnabled: true));
+
+        // Disabling lip-sync mid-speech respects the script's original resting expression (e.g. "2").
+        Equal("sprite/re1a_def_a1_2", LipSyncPersistencePolicy.ResolveRestTextureName(
+            "sprite/re1a_def_a1_1", "sprite/re1a_def_a1_", "sprite/re1a_def_a1_2",
+            lipSyncEnabled: false));
+        Equal("sprite/re1a_def_a1_0", LipSyncPersistencePolicy.ResolveRestTextureName(
+            "sprite/re1a_def_a1_2", "sprite/re1a_def_a1_", "sprite/re1a_def_a1_0",
+            lipSyncEnabled: false));
+        // Re-enabling lip-sync uses base + "0" as resting frame.
+        Equal("sprite/re1a_def_a1_0", LipSyncPersistencePolicy.ResolveRestTextureName(
+            "sprite/re1a_def_a1_2", "sprite/re1a_def_a1_", "sprite/re1a_def_a1_2",
+            lipSyncEnabled: true));
+
+        // Non-lip-sync layers (ChangeBustshot / EP08 _mats_015 swap / OG sprites) are never rewritten.
+        Equal("sprite/si1a_def_a1_2", LipSyncPersistencePolicy.ResolvePersistedTextureName(
+            "sprite/si1a_def_a1_2", null, null, lipSyncFrame: 2, lipSyncEnabled: true));
+        Equal("sprite/si1a_def_a1_2", LipSyncPersistencePolicy.ResolveRestTextureName(
+            "sprite/si1a_def_a1_2", string.Empty, "sprite/re1a_def_a1_0", lipSyncEnabled: false));
+    }
+
+    private static void ChapterNewTipsButtonAlwaysUsesScopeNewOnlyRegardlessOfLegacyScope()
+    {
+        // Chapter-end "New TIPS" button always queries ScopeNewOnly (1), never legacy scope 0.
+        var buttonScope = TipsVisibilityPolicy.ScopeForChapterNewTipsButton();
+        Equal(TipsVisibilityPolicy.ScopeNewOnly, buttonScope);
+        True(buttonScope != TipsVisibilityPolicy.ScopeCumulative);
+
+        // Codex EP07 Chapter 9 evidence: NewTipsStart=48, NewTipsCount=0 ->
+        // cumulative (scope 0) yields 10 tips (ids 38..47), while new-only (scope 1) yields 0.
+        var ep07CumulativeCount = 0;
+        var ep07NewCount = 0;
+        for (var tipId = 38; tipId <= 50; tipId++)
+        {
+            var basis = TipsVisibilityPolicy.WindowBasis(7, tipId);
+            if (TipsVisibilityPolicy.CountModelIncludes(onlyNew: false, basis, 48, 0))
+            {
+                ep07CumulativeCount++;
+            }
+            if (TipsVisibilityPolicy.CountModelIncludes(
+                    onlyNew: buttonScope == TipsVisibilityPolicy.ScopeNewOnly, basis, 48, 0))
+            {
+                ep07NewCount++;
+            }
+        }
+        Equal(10, ep07CumulativeCount);
+        Equal(0, ep07NewCount);
+
+        // Chapter with actual new tips (e.g. EP07 Ch.1: start=38, count=1) lights up.
+        True(TipsVisibilityPolicy.CountModelIncludes(
+            onlyNew: buttonScope == TipsVisibilityPolicy.ScopeNewOnly,
+            TipsVisibilityPolicy.WindowBasis(7, 38), 38, 1));
+
+        // EP08 mid-story chapter-end with no new tips (start=51, count=0) stays disabled.
+        True(!TipsVisibilityPolicy.CountModelIncludes(
+            onlyNew: buttonScope == TipsVisibilityPolicy.ScopeNewOnly,
+            TipsVisibilityPolicy.WindowBasis(8, 51), 51, 0));
+
+        // Standalone global gallery remains unaffected by chapter-end button scope.
+        True(TipsVisibilityPolicy.CountModelGlobalIncludes(
+            TipsVisibilityPolicy.WindowBasis(7, 38), totalTips: 48, gameClear: false));
     }
 
     private static void TimelineCopyAllAndRestoreAllPreserveItemsAndCursor()

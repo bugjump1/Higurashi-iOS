@@ -5,6 +5,7 @@ using System.IO;
 using Higurashi.IOS.Buriko;
 using Higurashi.IOS.Compatibility;
 using Higurashi.IOS.Data;
+using Higurashi.IOS.Persistence;
 using Higurashi.IOS.Runtime.Diagnostics;
 using Higurashi.IOS.Playback;
 using UnityEngine;
@@ -590,6 +591,10 @@ namespace Higurashi.IOS.Runtime.Buriko
             // 以背景风格为决定条件；读档/回退后由本方法重写，旧存档旗标不覆盖当前设置。
             memory.SetGlobalFlag("GHideCG", backgroundIndex == 1 ? 1 : 0);
             memory.SetGlobalFlag("GLipSync", _settings.lipSync ? 1 : 0);
+            if (!_settings.lipSync)
+            {
+                ResetLipSyncFrames(memory);
+            }
             memory.SetGlobalFlag("GCensor", _settings.censorshipLevel);
             if (HigurashiActiveChapter.Profile.EpisodeNumber >= 4 &&
                 HigurashiActiveChapter.Profile.EpisodeNumber <= 6)
@@ -1737,6 +1742,14 @@ namespace Higurashi.IOS.Runtime.Buriko
             return _tipsCatalog.GetVisible(memory, _tipsScope, _tipsVisibleChapterOverride);
         }
 
+        internal IReadOnlyList<HigurashiTipDefinition> GetNewChapterTips(BurikoMemory memory)
+        {
+            return _tipsCatalog.GetVisible(
+                memory,
+                TipsVisibilityPolicy.ScopeForChapterNewTipsButton(),
+                _tipsVisibleChapterOverride);
+        }
+
         internal bool HasUnlockedTips(BurikoMemory memory, int unlockedChapter)
         {
             if (memory == null || _tipsCatalog.IsEmpty)
@@ -2121,10 +2134,19 @@ namespace Higurashi.IOS.Runtime.Buriko
         public UnityBurikoHostSnapshot CaptureSnapshot()
         {
             var layers = new PresentationLayer[_layers.Count];
+            var lipSyncEnabled = _settings != null && _settings.lipSync;
             var index = 0;
             foreach (var pair in _layers)
             {
-                layers[index++] = pair.Value.CloneWithoutTexture();
+                var cloned = pair.Value.CloneWithoutTexture();
+                cloned.TextureName = LipSyncPersistencePolicy.ResolvePersistedTextureName(
+                    cloned.TextureName,
+                    cloned.LipSyncBaseName,
+                    cloned.LipSyncRestName,
+                    cloned.LipSyncFrame,
+                    lipSyncEnabled);
+                cloned.LipSyncFrame = 0;
+                layers[index++] = cloned;
             }
 
             return new UnityBurikoHostSnapshot(
@@ -2277,11 +2299,17 @@ namespace Higurashi.IOS.Runtime.Buriko
                 WriteStrings(writer, _history);
                 WriteStrings(writer, Choices);
                 writer.Write(_layers.Count);
+                var lipSyncEnabled = _settings != null && _settings.lipSync;
                 foreach (var pair in _layers)
                 {
                     var layer = pair.Value;
                     writer.Write(layer.Id);
-                    writer.Write(layer.TextureName ?? string.Empty);
+                    writer.Write(LipSyncPersistencePolicy.ResolvePersistedTextureName(
+                        layer.TextureName,
+                        layer.LipSyncBaseName,
+                        layer.LipSyncRestName,
+                        layer.LipSyncFrame,
+                        lipSyncEnabled));
                     writer.Write(layer.X);
                     writer.Write(layer.Y);
                     writer.Write(layer.Z);
@@ -4349,7 +4377,8 @@ namespace Higurashi.IOS.Runtime.Buriko
             bool filtered)
         {
             var texture = Text(invocation, 2, memory);
-            var renderedTexture = ModCharacterTextureName(texture, Text(invocation, 3, memory));
+            var expression = Text(invocation, 3, memory);
+            var renderedTexture = ModCharacterTextureName(texture, expression);
             var xIndex = filtered ? 6 : 4;
             var yIndex = filtered ? 7 : 5;
             var zIndex = filtered ? 12 : 6;
@@ -4380,7 +4409,9 @@ namespace Higurashi.IOS.Runtime.Buriko
             layer.UnremappedX = rawX;
             layer.CharacterId = Int(invocation, 1, memory);
             layer.LipSyncBaseName = texture;
-            layer.LipSyncRestName = renderedTexture;
+            layer.LipSyncRestName = string.IsNullOrEmpty(expression)
+                ? renderedTexture
+                : texture + expression;
             var moveIndex = filtered ? 8 : 7;
             if (invocation.Arguments[moveIndex].AsBool(memory))
             {
@@ -4690,9 +4721,10 @@ namespace Higurashi.IOS.Runtime.Buriko
             }
         }
 
-        private void ResetLipSyncFrames()
+        private void ResetLipSyncFrames(BurikoMemory memory = null)
         {
-            if (_memory == null)
+            var effectiveMemory = memory ?? _memory;
+            if (effectiveMemory == null)
             {
                 return;
             }
@@ -4704,21 +4736,23 @@ namespace Higurashi.IOS.Runtime.Buriko
                 {
                     continue;
                 }
-                var textureName = lipSyncEnabled || string.IsNullOrEmpty(layer.LipSyncRestName)
-                    ? layer.LipSyncBaseName + "0"
-                    : layer.LipSyncRestName;
+                var textureName = LipSyncPersistencePolicy.ResolveRestTextureName(
+                    layer.TextureName,
+                    layer.LipSyncBaseName,
+                    layer.LipSyncRestName,
+                    lipSyncEnabled);
                 if (layer.LipSyncFrame == 0 &&
                     string.Equals(layer.TextureName, textureName, StringComparison.Ordinal))
                 {
                     continue;
                 }
                 // 对待加载名本身执行守卫：被隐藏图层的口型基础帧不得复活纹理。
-                if (layer.GuardConsoleCg && ShouldSkipConsoleCg(textureName, _memory))
+                if (layer.GuardConsoleCg && ShouldSkipConsoleCg(textureName, effectiveMemory))
                 {
                     layer.LipSyncFrame = 0;
                     continue;
                 }
-                var texture = LoadSpriteTexture(textureName, _memory);
+                var texture = LoadSpriteTexture(textureName, effectiveMemory);
                 if (texture != null)
                 {
                     layer.TextureName = textureName;
