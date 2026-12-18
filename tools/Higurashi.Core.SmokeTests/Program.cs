@@ -102,6 +102,7 @@ internal static class Program
             TipsVisibilityPolicyEpisodeOwnershipDistinguishesCrossAndSameEpisodeSaves,
             ChapterCompletionAutoSaveTrackerDedupesVisitAndResetsAcrossLifecycles,
             ChapterJumpUnlockProgressClampsAtEpisodeCountAcrossAllEpisodes,
+            BadEndingTrackingStateResetsOnReturnRewindAndAllowsRepeatedRetries,
             TimelineCopyAllAndRestoreAllPreserveItemsAndCursor,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
@@ -3219,6 +3220,104 @@ internal static class Program
         Equal(10, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(8, 19, true, false, false, false));
         Equal(10, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(8, 25, true, false, false, false));
         Equal(10, EpisodeChapterJumpMap.TargetChapterJumpUnlockCount(8, 25, true, true, false, false));
+    }
+
+    private static void BadEndingTrackingStateResetsOnReturnRewindAndAllowsRepeatedRetries()
+    {
+        // Verify all four bad-ending branches + EP07 converging branch.
+        var badCases = new[]
+        {
+            (Episode: 4, Script: "hima_003_03", BadIndex: 1, GoodIndex: 0, BadScript: "hima_badend"),
+            (Episode: 5, Script: "_meak_024", BadIndex: 0, GoodIndex: 1, BadScript: "_meak_badend"),
+            (Episode: 6, Script: "_tsum_024_1", BadIndex: 1, GoodIndex: 0, BadScript: "tsum_badend1"),
+            (Episode: 6, Script: "_tsum_026", BadIndex: 0, GoodIndex: 1, BadScript: "tsum_badend2")
+        };
+
+        foreach (var c in badCases)
+        {
+            True(BadEndingChoicePolicy.IsBadEndingChoice(c.Episode, c.Script, c.BadIndex));
+            True(!BadEndingChoicePolicy.IsBadEndingChoice(c.Episode, c.Script, c.GoodIndex));
+            True(BadEndingChoicePolicy.IsBadEndingScript(c.BadScript));
+
+            var state = new BadEndingTrackingState();
+            state.OnStoryChoiceCaptured(c.Script, 120);
+            True(state.MatchesCapturedStoryChoice(c.Script, 120));
+
+            // 1. Wrong choice -> bad ending -> return -> wait multiple frames -> right choice -> normal clear.
+            state.OnChoiceSelected(true);
+            state.Update(c.Script, hasStoryChoiceCheckpoint: true, reachedEndOfBranch: false,
+                out var entered, out var src, out var showDialog, out _);
+            True(entered);
+            Equal("choice", src);
+            True(!showDialog);
+
+            state.Update(c.BadScript, hasStoryChoiceCheckpoint: true, reachedEndOfBranch: true,
+                out _, out _, out showDialog, out _);
+            True(showDialog);
+            True(state.BadEndingDecisionVisible);
+
+            // Return to story choice must clear ALL bad-ending flags while preserving choice identity.
+            state.OnReturnToStoryChoice();
+            True(!state.BadEndingChoiceSelected);
+            True(!state.BadEndingPlaybackActive);
+            True(!state.BadEndingDecisionVisible);
+            True(state.MatchesCapturedStoryChoice(c.Script, 120));
+
+            // Multiple Update frames while idle on the choice screen must NOT re-arm playback.
+            for (var frame = 0; frame < 5; frame++)
+            {
+                state.Update(c.Script, hasStoryChoiceCheckpoint: true, reachedEndOfBranch: false,
+                    out entered, out _, out showDialog, out _);
+                True(!entered);
+                True(!showDialog);
+                True(!state.BadEndingPlaybackActive);
+            }
+
+            // Pick wrong a SECOND time -> bad ending -> return still works.
+            state.OnChoiceSelected(true);
+            state.Update(c.BadScript, hasStoryChoiceCheckpoint: true, reachedEndOfBranch: true,
+                out _, out _, out showDialog, out _);
+            True(showDialog);
+            state.OnReturnToStoryChoice();
+            True(!state.BadEndingChoiceSelected && !state.BadEndingPlaybackActive && !state.BadEndingDecisionVisible);
+
+            // Now pick the GOOD choice and finish normally -> must NOT pop bad-ending dialog.
+            state.OnChoiceSelected(false);
+            state.Update(c.Script, hasStoryChoiceCheckpoint: true, reachedEndOfBranch: false,
+                out entered, out _, out showDialog, out _);
+            True(!entered && !showDialog);
+            state.Update("flow", hasStoryChoiceCheckpoint: true, reachedEndOfBranch: true,
+                out entered, out _, out showDialog, out _);
+            True(!entered && !showDialog && !state.BadEndingDecisionVisible);
+
+            // 2. Rewind back to choice (or before choice) clears bad-ending flags;
+            //    rewind while still past choice on bad-end path preserves tracking.
+            state.OnChoiceSelected(true);
+            state.Update(c.Script, hasStoryChoiceCheckpoint: true, reachedEndOfBranch: false,
+                out _, out _, out _, out _);
+            state.OnRewindRestored(c.Script, currentLine: 135, choiceVisible: false, hasStoryChoiceCheckpoint: true);
+            True(state.BadEndingChoiceSelected && state.BadEndingPlaybackActive);
+
+            state.OnRewindRestored(c.Script, currentLine: 120, choiceVisible: true, hasStoryChoiceCheckpoint: true);
+            True(!state.BadEndingChoiceSelected && !state.BadEndingPlaybackActive && !state.BadEndingDecisionVisible);
+
+            // Rewind to earlier line before choice without choiceVisible also clears.
+            state.OnChoiceSelected(true);
+            state.Update(c.Script, hasStoryChoiceCheckpoint: true, reachedEndOfBranch: false,
+                out _, out _, out _, out _);
+            state.OnRewindRestored(c.Script, currentLine: 110, choiceVisible: false, hasStoryChoiceCheckpoint: true);
+            True(!state.BadEndingChoiceSelected && !state.BadEndingPlaybackActive && !state.BadEndingDecisionVisible);
+
+            // 3. Accept bad ending / load save resets everything cleanly.
+            state.OnChoiceSelected(true);
+            state.ResetAll();
+            True(!state.BadEndingChoiceSelected && !state.BadEndingPlaybackActive && !state.BadEndingDecisionVisible);
+            True(!state.MatchesCapturedStoryChoice(c.Script, 120));
+        }
+
+        // EP07 converging branch never triggers bad-ending choice logic.
+        True(!BadEndingChoicePolicy.IsBadEndingChoice(7, "_mina_002_1", 0));
+        True(!BadEndingChoicePolicy.IsBadEndingChoice(7, "_mina_002_1", 1));
     }
 
     private static void TimelineCopyAllAndRestoreAllPreserveItemsAndCursor()

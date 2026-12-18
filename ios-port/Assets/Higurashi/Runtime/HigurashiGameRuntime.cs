@@ -71,13 +71,9 @@ namespace Higurashi.IOS.Runtime
         private int _tipsLibraryReturnCallDepth;
         private int _bonusContentReturnCallDepth;
         private int _timelineChapterNumber = -1;
-        private string _storyChoiceScript = string.Empty;
-        private int _storyChoiceLine = -1;
-        private bool _badEndingChoiceSelected;
-        private bool _badEndingPlaybackActive;
-        private bool _badEndingDecisionVisible;
+        private readonly BadEndingTrackingState _badEndingState = new BadEndingTrackingState();
+        private bool _badEndingDecisionVisible => _badEndingState.BadEndingDecisionVisible;
         private string _lastStoryChoiceRefusalKey = string.Empty;
-        private bool _badEndingMissingCheckpointLogged;
         private int _activeFragmentId = -1;
         private bool _pendingFragment50ContinuationAutoSave;
         private int _cachedPersistedGlobalTipsProgress = -1;
@@ -719,6 +715,11 @@ namespace Higurashi.IOS.Runtime
 
             _host.StopVoices();
             RestoreCheckpoint(checkpoint);
+            _badEndingState.OnRewindRestored(
+                _runtime == null ? string.Empty : _runtime.CurrentScriptName,
+                _runtime == null ? -1 : _runtime.CurrentLine,
+                _host.ChoiceVisible,
+                _storyChoiceCheckpoint != null);
             return true;
         }
 
@@ -740,6 +741,11 @@ namespace Higurashi.IOS.Runtime
 
             _host.StopVoices();
             RestoreCheckpoint(checkpoint);
+            _badEndingState.OnRewindRestored(
+                _runtime == null ? string.Empty : _runtime.CurrentScriptName,
+                _runtime == null ? -1 : _runtime.CurrentLine,
+                _host.ChoiceVisible,
+                _storyChoiceCheckpoint != null);
             _host.CompleteDialogueReveal();
             _host.ReplayRestoredVoice(_runtime.Memory);
             return true;
@@ -1177,21 +1183,16 @@ namespace Higurashi.IOS.Runtime
             }
 
             if (_storyChoiceCheckpoint != null &&
-                string.Equals(_storyChoiceScript, _runtime.CurrentScriptName,
-                    StringComparison.OrdinalIgnoreCase) &&
-                _storyChoiceLine == _runtime.CurrentLine)
+                _badEndingState.MatchesCapturedStoryChoice(
+                    _runtime.CurrentScriptName, _runtime.CurrentLine))
             {
                 return;
             }
 
             _storyChoiceCheckpoint = CaptureCurrentCheckpoint();
-            _storyChoiceScript = _runtime.CurrentScriptName ?? string.Empty;
-            _storyChoiceLine = _runtime.CurrentLine;
-            _badEndingChoiceSelected = false;
-            _badEndingPlaybackActive = false;
-            _badEndingDecisionVisible = false;
+            _badEndingState.OnStoryChoiceCaptured(
+                _runtime.CurrentScriptName, _runtime.CurrentLine);
             _lastStoryChoiceRefusalKey = string.Empty;
-            _badEndingMissingCheckpointLogged = false;
 
             try
             {
@@ -1234,43 +1235,38 @@ namespace Higurashi.IOS.Runtime
 
         private void UpdateBadEndingDecision()
         {
-            if (_runtime == null || _host == null || _badEndingDecisionVisible)
+            if (_runtime == null || _host == null)
             {
                 return;
             }
 
-            var script = _runtime.CurrentScriptName ?? string.Empty;
-            if (_badEndingChoiceSelected ||
-                script.IndexOf("badend", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                script.IndexOf("bad_end", StringComparison.OrdinalIgnoreCase) >= 0)
+            _badEndingState.Update(
+                _runtime.CurrentScriptName,
+                _storyChoiceCheckpoint != null,
+                _host.TitleVisible || _runtime.BlockReason == BurikoBlockReason.Completed,
+                out var enteredPlayback,
+                out var playbackSource,
+                out var showReturnDialog,
+                out var logMissingCheckpointWarning);
+
+            if (enteredPlayback)
             {
-                if (!_badEndingPlaybackActive)
-                {
-                    HigurashiDiagnosticLog.Info("BadEnding",
-                        "Playback active source=" +
-                        (_badEndingChoiceSelected ? "choice" : ("script:" + script)));
-                }
-                _badEndingPlaybackActive = true;
+                HigurashiDiagnosticLog.Info("BadEnding",
+                    "Playback active source=" + playbackSource);
             }
 
-            if (!_badEndingPlaybackActive || _storyChoiceCheckpoint == null ||
-                (!_host.TitleVisible &&
-                 _runtime.BlockReason != BurikoBlockReason.Completed))
+            if (logMissingCheckpointWarning)
             {
-                if (_badEndingPlaybackActive && _storyChoiceCheckpoint == null &&
-                    !_badEndingMissingCheckpointLogged &&
-                    (_host.TitleVisible || _runtime.BlockReason == BurikoBlockReason.Completed))
-                {
-                    _badEndingMissingCheckpointLogged = true;
-                    HigurashiDiagnosticLog.Warning("BadEnding",
-                        "Bad end finished without a story-choice checkpoint; return dialog suppressed " +
-                        RuntimeLocation());
-                }
+                HigurashiDiagnosticLog.Warning("BadEnding",
+                    "Bad end finished without a story-choice checkpoint; return dialog suppressed " +
+                    RuntimeLocation());
+            }
+
+            if (!showReturnDialog)
+            {
                 return;
             }
 
-            _badEndingPlaybackActive = false;
-            _badEndingDecisionVisible = true;
             HigurashiDiagnosticLog.Info("BadEnding",
                 "Return dialog shown " + RuntimeLocation());
             _fastTraversal.Stop();
@@ -1284,7 +1280,7 @@ namespace Higurashi.IOS.Runtime
         {
             if (_storyChoiceCheckpoint == null)
             {
-                _badEndingDecisionVisible = false;
+                _badEndingState.OnMissingCheckpointReturnDismissed();
                 ShowToast("选项前状态不可用，请读取自动存档");
                 return;
             }
@@ -1295,8 +1291,7 @@ namespace Higurashi.IOS.Runtime
             _timeline.Clear();
             RestoreCheckpoint(_storyChoiceCheckpoint);
             _timeline.Push(_storyChoiceCheckpoint);
-            _badEndingPlaybackActive = false;
-            _badEndingDecisionVisible = false;
+            _badEndingState.OnReturnToStoryChoice();
             CloseAllModals();
             SuppressInput();
         }
@@ -1312,13 +1307,8 @@ namespace Higurashi.IOS.Runtime
         private void ResetStoryChoiceState()
         {
             _storyChoiceCheckpoint = null;
-            _storyChoiceScript = string.Empty;
-            _storyChoiceLine = -1;
-            _badEndingChoiceSelected = false;
-            _badEndingPlaybackActive = false;
-            _badEndingDecisionVisible = false;
+            _badEndingState.ResetAll();
             _lastStoryChoiceRefusalKey = string.Empty;
-            _badEndingMissingCheckpointLogged = false;
         }
 
         private void UnlockTipsMenu()
@@ -2332,7 +2322,7 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
-            _badEndingChoiceSelected = badEndingChoice;
+            _badEndingState.OnChoiceSelected(badEndingChoice);
             if (badEndingChoice)
             {
                 HigurashiDiagnosticLog.Info("Choice",

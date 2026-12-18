@@ -2362,6 +2362,7 @@ namespace Higurashi.IOS.Runtime
                 if (GUI.Button(choiceRect, _host.Choices[i], choiceStyle))
                 {
                     SelectChoice(i);
+                    return;
                 }
                 y += choiceHeights[i] + 10f * scale;
             }
@@ -2440,6 +2441,7 @@ namespace Higurashi.IOS.Runtime
                 if (GUI.Button(hit, GUIContent.none, GUIStyle.none))
                 {
                     SelectChoice(i);
+                    return true;
                 }
                 DrawShadowLabel(visible, _host.Choices[i], labelStyle);
             }
@@ -2520,6 +2522,7 @@ namespace Higurashi.IOS.Runtime
                 if (GUI.Button(hit, GUIContent.none, GUIStyle.none))
                 {
                     SelectChoice(i);
+                    return true;
                 }
                 DrawShadowLabel(visible, _host.Choices[i], labelStyle);
             }
