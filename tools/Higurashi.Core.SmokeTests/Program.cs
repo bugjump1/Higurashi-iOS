@@ -3346,10 +3346,19 @@ internal static class Program
         Equal("sprite/re1a_def_a1_0", LipSyncPersistencePolicy.ResolveRestTextureName(
             "sprite/re1a_def_a1_2", "sprite/re1a_def_a1_", "sprite/re1a_def_a1_0",
             lipSyncEnabled: false));
-        // Re-enabling lip-sync uses base + "0" as resting frame.
-        Equal("sprite/re1a_def_a1_0", LipSyncPersistencePolicy.ResolveRestTextureName(
-            "sprite/re1a_def_a1_2", "sprite/re1a_def_a1_", "sprite/re1a_def_a1_2",
-            lipSyncEnabled: true));
+        // Re-enabling lip-sync in silence resets back to base + "0", so immediate save persists frame 0
+        // (covers EP03 tata_001:841 sprite/re1b_bikkuri_b1_ expression=2 toggle off -> silent toggle on -> save).
+        var restWhenDisabled = LipSyncPersistencePolicy.ResolveRestTextureName(
+            "sprite/re1b_bikkuri_b1_1", "sprite/re1b_bikkuri_b1_", "sprite/re1b_bikkuri_b1_2",
+            lipSyncEnabled: false);
+        Equal("sprite/re1b_bikkuri_b1_2", restWhenDisabled);
+        var restWhenReEnabled = LipSyncPersistencePolicy.ResolveRestTextureName(
+            restWhenDisabled, "sprite/re1b_bikkuri_b1_", "sprite/re1b_bikkuri_b1_2",
+            lipSyncEnabled: true);
+        Equal("sprite/re1b_bikkuri_b1_0", restWhenReEnabled);
+        Equal("sprite/re1b_bikkuri_b1_0", LipSyncPersistencePolicy.ResolvePersistedTextureName(
+            restWhenReEnabled, "sprite/re1b_bikkuri_b1_", "sprite/re1b_bikkuri_b1_2",
+            lipSyncFrame: 0, lipSyncEnabled: true));
 
         // Non-lip-sync layers (ChangeBustshot / EP08 _mats_015 swap / OG sprites) are never rewritten.
         Equal("sprite/si1a_def_a1_2", LipSyncPersistencePolicy.ResolvePersistedTextureName(
@@ -3405,36 +3414,40 @@ internal static class Program
         var session = new MoviePlaybackSession(prepareTimeoutSeconds: 1.0f);
 
         // 1. Normal prepare -> play -> long playback never times out -> single finish.
-        Equal(1, session.BeginPrepare("movies/op1.mp4"));
-        True(session.IsActive && session.IsPreparing);
+        var s1 = session.BeginPrepare("movies/op1.mp4");
+        Equal(1, s1);
+        True(session.IsActive && session.IsPreparing && !session.IsPrepared);
         True(!session.TickPrepare(0.2f));
-        True(session.TryMarkPrepared("movies/op1.mp4"));
-        True(!session.IsPreparing);
-        True(session.TryMarkStarted("movies/op1.mp4"));
+        True(session.TryMarkPrepared(s1, "movies/op1.mp4"));
+        True(!session.IsPreparing && session.IsPrepared);
+        True(session.TryMarkStarted(s1, "movies/op1.mp4"));
         for (var i = 0; i < 100; i++)
         {
             True(!session.TickPrepare(0.25f));
         }
-        True(session.TryAcceptPlaybackEvent("movies/op1.mp4"));
-        True(session.TryFinish());
-        // Duplicate finish / late callback after finish is ignored.
-        True(!session.TryFinish());
-        True(!session.TryMarkPrepared("movies/op1.mp4"));
-        True(!session.TryAcceptPlaybackEvent("movies/op1.mp4"));
+        True(session.TryAcceptPlaybackEvent(s1, "movies/op1.mp4"));
+        True(session.TryFinish(s1));
+        // Duplicate finish / late callbacks after finish are ignored.
+        True(!session.TryFinish(s1));
+        True(!session.TryMarkPrepared(s1, "movies/op1.mp4"));
+        True(!session.TryMarkStarted(s1, "movies/op1.mp4"));
+        True(!session.TryAcceptPlaybackEvent(s1, "movies/op1.mp4"));
 
-        // 2. Prepare hangs -> foreground timer triggers timeout once -> late callback ignored.
-        Equal(2, session.BeginPrepare("movies/op2.mp4"));
+        // 2. Prepare hangs -> foreground timer triggers timeout once -> late callbacks ignored.
+        var s2 = session.BeginPrepare("movies/op2.mp4");
+        Equal(2, s2);
         True(!session.TickPrepare(0.25f));
         True(!session.TickPrepare(0.25f));
         True(!session.TickPrepare(0.25f));
         True(session.TickPrepare(0.25f));
-        True(session.TryFinish());
-        True(!session.TryFinish());
-        True(!session.TryMarkPrepared("movies/op2.mp4"));
-        True(!session.TryAcceptPlaybackEvent("movies/op2.mp4"));
+        True(session.TryFinish(s2));
+        True(!session.TryFinish(s2));
+        True(!session.TryMarkPrepared(s2, "movies/op2.mp4"));
+        True(!session.TryAcceptPlaybackEvent(s2, "movies/op2.mp4"));
 
         // 3. Background pause freezes prepare timer; huge resume delta is clamped.
-        Equal(3, session.BeginPrepare("movies/op3.mp4"));
+        var s3 = session.BeginPrepare("movies/op3.mp4");
+        Equal(3, s3);
         session.SetAppPaused(true);
         for (var i = 0; i < 20; i++)
         {
@@ -3444,21 +3457,45 @@ internal static class Program
         True(!session.TickPrepare(30.0f)); // Clamped to 0.25s, not immediate timeout!
         True(session.PrepareElapsedSeconds < 0.5f);
         // Skip during prepare finishes once cleanly.
-        True(session.TryFinish());
-        True(!session.TryFinish());
+        True(session.TryFinish(s3));
+        True(!session.TryFinish(s3));
 
-        // 4. Two consecutive playbacks reject stale URL callbacks from prior playback.
-        Equal(4, session.BeginPrepare("movies/op4.mp4"));
-        True(!session.TryMarkPrepared("movies/op2.mp4"));
-        True(!session.TryAcceptPlaybackEvent("movies/op2.mp4"));
-        True(session.TryMarkPrepared("movies/op4.mp4"));
-        True(session.TryFinish());
+        // 4. Consecutive playbacks with SAME URL: late prepared/started/error/ended from A
+        //    must NEVER terminate B or disarm B's prepare watchdog.
+        var s4a = session.BeginPrepare("movies/op_same.mp4");
+        True(session.TryFinish(s4a));
+        var s4b = session.BeginPrepare("movies/op_same.mp4");
+        True(s4b > s4a);
+        True(!session.TryMarkPrepared(s4a, "movies/op_same.mp4"));
+        True(!session.TryMarkStarted(s4a, "movies/op_same.mp4"));
+        True(!session.TryAcceptPlaybackEvent(s4a, "movies/op_same.mp4"));
+        True(!session.TryFinish(s4a));
+        True(session.IsActive && session.IsPreparing);
+        // B's prepare watchdog must still fire cleanly after stale A events.
+        True(!session.TickPrepare(0.25f));
+        True(!session.TickPrepare(0.25f));
+        True(!session.TickPrepare(0.25f));
+        True(session.TickPrepare(0.25f));
+        True(session.TryFinish(s4b));
 
-        // 5. Cancel (on load save / return to title) clears active state without firing finish.
-        Equal(5, session.BeginPrepare("movies/op5.mp4"));
+        // 5. Consecutive playbacks with DIFFERENT URLs (and even if callback reads B's URL):
+        //    stale session ID from A is rejected for all 4 callback kinds.
+        var s5a = session.BeginPrepare("movies/op_a.mp4");
+        session.Cancel();
+        var s5b = session.BeginPrepare("movies/op_b.mp4");
+        True(!session.TryMarkPrepared(s5a, "movies/op_b.mp4"));
+        True(!session.TryMarkStarted(s5a, "movies/op_b.mp4"));
+        True(!session.TryAcceptPlaybackEvent(s5a, "movies/op_b.mp4"));
+        True(!session.TryFinish(s5a));
+        True(session.IsActive && session.IsPreparing);
+        True(session.TryMarkPrepared(s5b, "movies/op_b.mp4"));
+        True(session.TryFinish(s5b));
+
+        // 6. Cancel (on load save / return to title) clears active state without firing finish.
+        var s6 = session.BeginPrepare("movies/op6.mp4");
         session.Cancel();
         True(!session.IsActive && !session.IsPreparing);
-        True(!session.TryFinish());
+        True(!session.TryFinish(s6));
     }
 
     private static void MoviePlaybackPolicyResolvesDirectAudioVolumeAndMuteSafely()

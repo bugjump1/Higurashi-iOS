@@ -85,6 +85,7 @@ namespace Higurashi.IOS.Compatibility
         public string ActiveUrl { get; private set; } = string.Empty;
         public bool IsActive { get; private set; }
         public bool IsPreparing { get; private set; }
+        public bool IsPrepared { get; private set; }
         public float PrepareElapsedSeconds { get; private set; }
         public bool IsBackgroundPaused => _isAppPaused || _isFocusLost;
 
@@ -94,6 +95,7 @@ namespace Higurashi.IOS.Compatibility
             ActiveUrl = url ?? string.Empty;
             IsActive = true;
             IsPreparing = true;
+            IsPrepared = false;
             PrepareElapsedSeconds = 0f;
             return SessionId;
         }
@@ -108,33 +110,36 @@ namespace Higurashi.IOS.Compatibility
             _isFocusLost = focusLost;
         }
 
-        public bool TryMarkPrepared(string callbackUrl)
+        public bool TryMarkPrepared(int sessionId, string callbackUrl)
         {
-            if (!IsActive || !IsPreparing || !MatchesActiveUrl(callbackUrl))
+            if (!IsActive || !IsPreparing || sessionId != SessionId ||
+                !MatchesActiveUrl(callbackUrl))
             {
                 return false;
             }
 
             IsPreparing = false;
+            IsPrepared = true;
             PrepareElapsedSeconds = 0f;
             return true;
         }
 
-        public bool TryMarkStarted(string callbackUrl)
+        public bool TryMarkStarted(int sessionId, string callbackUrl)
         {
-            if (!IsActive || !MatchesActiveUrl(callbackUrl))
+            if (!IsActive || sessionId != SessionId || !MatchesActiveUrl(callbackUrl))
             {
                 return false;
             }
 
             IsPreparing = false;
+            IsPrepared = true;
             PrepareElapsedSeconds = 0f;
             return true;
         }
 
-        public bool TryAcceptPlaybackEvent(string callbackUrl)
+        public bool TryAcceptPlaybackEvent(int sessionId, string callbackUrl)
         {
-            return IsActive && MatchesActiveUrl(callbackUrl);
+            return IsActive && sessionId == SessionId && MatchesActiveUrl(callbackUrl);
         }
 
         public bool TickPrepare(float unscaledDeltaTime)
@@ -151,15 +156,16 @@ namespace Higurashi.IOS.Compatibility
             return PrepareElapsedSeconds >= _prepareTimeoutSeconds;
         }
 
-        public bool TryFinish()
+        public bool TryFinish(int sessionId)
         {
-            if (!IsActive)
+            if (!IsActive || sessionId != SessionId)
             {
                 return false;
             }
 
             IsActive = false;
             IsPreparing = false;
+            IsPrepared = false;
             PrepareElapsedSeconds = 0f;
             ActiveUrl = string.Empty;
             return true;
@@ -169,6 +175,7 @@ namespace Higurashi.IOS.Compatibility
         {
             IsActive = false;
             IsPreparing = false;
+            IsPrepared = false;
             PrepareElapsedSeconds = 0f;
             ActiveUrl = string.Empty;
         }

@@ -61,6 +61,7 @@ namespace Higurashi.IOS.Runtime.Buriko
         private readonly HashSet<short> _reportedOperations = new HashSet<short>();
         private readonly HashSet<int> _blockingFadeBgmChannels = new HashSet<int>();
         private int _appliedBackgroundStyleIndex = -1;
+        private int _appliedLipSyncEnabled = -1;
         private UnityAssetLoader _assets;
         private UnityAudioService _audio;
         private HigurashiUserSettings _settings;
@@ -162,6 +163,10 @@ namespace Higurashi.IOS.Runtime.Buriko
         private float _titleShownAt = -10f;
         private BurikoMemory _memory;
         private VideoPlayer _videoPlayer;
+        private VideoPlayer.EventHandler _moviePreparedHandler;
+        private VideoPlayer.EventHandler _movieStartedHandler;
+        private VideoPlayer.EventHandler _movieEndedHandler;
+        private VideoPlayer.ErrorEventHandler _movieErrorHandler;
 
         public string Speaker { get; private set; } = string.Empty;
         public string Dialogue { get; private set; } = string.Empty;
@@ -466,17 +471,6 @@ namespace Higurashi.IOS.Runtime.Buriko
             _audio = gameObject.AddComponent<UnityAudioService>();
             _audio.Initialize(installedGameDataRoot, this);
             ApplyAudioSettings();
-            _videoPlayer = gameObject.AddComponent<VideoPlayer>();
-            _videoPlayer.playOnAwake = false;
-            _videoPlayer.isLooping = false;
-            _videoPlayer.source = VideoSource.Url;
-            _videoPlayer.waitForFirstFrame = true;
-            _videoPlayer.renderMode = VideoRenderMode.APIOnly;
-            _videoPlayer.audioOutputMode = VideoAudioOutputMode.Direct;
-            _videoPlayer.loopPointReached += OnMovieEnded;
-            _videoPlayer.prepareCompleted += OnMoviePrepared;
-            _videoPlayer.started += OnMovieStarted;
-            _videoPlayer.errorReceived += OnMovieError;
         }
         public Vector2 WindowPresentationOffset
         {
@@ -536,11 +530,23 @@ namespace Higurashi.IOS.Runtime.Buriko
         private void OnApplicationPause(bool pauseStatus)
         {
             _movieSession.SetAppPaused(pauseStatus);
+            if (MovieVisible && _movieSession.IsPreparing)
+            {
+                HigurashiDiagnosticLog.Info("Movie",
+                    "Prepare pause changed session=" + _movieSession.SessionId +
+                    " paused=" + pauseStatus + " bgPaused=" + _movieSession.IsBackgroundPaused);
+            }
         }
 
         private void OnApplicationFocus(bool hasFocus)
         {
             _movieSession.SetFocusLost(!hasFocus);
+            if (MovieVisible && _movieSession.IsPreparing)
+            {
+                HigurashiDiagnosticLog.Info("Movie",
+                    "Prepare focus changed session=" + _movieSession.SessionId +
+                    " hasFocus=" + hasFocus + " bgPaused=" + _movieSession.IsBackgroundPaused);
+            }
         }
 
         private void OnDestroy()
@@ -607,8 +613,12 @@ namespace Higurashi.IOS.Runtime.Buriko
             // PC OG（纯原版）预设写 GHideCG=1 以隐藏主机版事件 CG；主机/重制背景为 0。
             // 以背景风格为决定条件；读档/回退后由本方法重写，旧存档旗标不覆盖当前设置。
             memory.SetGlobalFlag("GHideCG", backgroundIndex == 1 ? 1 : 0);
-            memory.SetGlobalFlag("GLipSync", _settings.lipSync ? 1 : 0);
-            if (!_settings.lipSync)
+            var lipSyncFlag = _settings.lipSync ? 1 : 0;
+            var lipSyncChanged = _appliedLipSyncEnabled >= 0 &&
+                                 _appliedLipSyncEnabled != lipSyncFlag;
+            _appliedLipSyncEnabled = lipSyncFlag;
+            memory.SetGlobalFlag("GLipSync", lipSyncFlag);
+            if (!_settings.lipSync || lipSyncChanged)
             {
                 ResetLipSyncFrames(memory);
             }
@@ -2146,7 +2156,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                 return false;
             }
 
-            FinishMovie("user-skip");
+            FinishMovie(_movieSession.SessionId, "user-skip");
             return true;
         }
 
@@ -3889,17 +3899,35 @@ namespace Higurashi.IOS.Runtime.Buriko
                 return BurikoHostResponse.Continue;
             }
 
-            _videoPlayer.Stop();
-            _videoPlayer.source = VideoSource.Url;
-            _videoPlayer.url = path;
+            // Invalidate and tear down any prior VideoPlayer before starting a new
+            // session so late callbacks from an older playback can never fire against
+            // or terminate the newly created playback session.
+            CancelActiveMovie();
+            var player = gameObject.AddComponent<VideoPlayer>();
+            player.playOnAwake = false;
+            player.isLooping = false;
+            player.source = VideoSource.Url;
+            player.waitForFirstFrame = true;
+            player.renderMode = VideoRenderMode.APIOnly;
+            player.audioOutputMode = VideoAudioOutputMode.Direct;
+            player.url = path;
             var sessionId = _movieSession.BeginPrepare(path);
+            _videoPlayer = player;
+            _moviePreparedHandler = source => OnMoviePrepared(sessionId, source);
+            _movieStartedHandler = source => OnMovieStarted(sessionId, source);
+            _movieEndedHandler = source => OnMovieEnded(sessionId, source);
+            _movieErrorHandler = (source, message) => OnMovieError(sessionId, source, message);
+            player.prepareCompleted += _moviePreparedHandler;
+            player.started += _movieStartedHandler;
+            player.loopPointReached += _movieEndedHandler;
+            player.errorReceived += _movieErrorHandler;
             MovieVisible = true;
             HigurashiDiagnosticLog.Info("Movie", "Prepare session=" + sessionId +
                 " name=" + safeName + " path=" + path);
             // iOS may not have decoded the first frame when Play is called.
             // Prepare first and start only from prepareCompleted, otherwise
             // the script advances while the APIOnly texture stays empty.
-            _videoPlayer.Prepare();
+            player.Prepare();
             return new BurikoHostResponse(BurikoValue.Null, BurikoBlockReason.Host);
         }
 
@@ -3925,13 +3953,14 @@ namespace Higurashi.IOS.Runtime.Buriko
                 return;
             }
 
+            var sessionId = _movieSession.SessionId;
             var url = _videoPlayer == null ? _movieSession.ActiveUrl : _videoPlayer.url;
             Debug.LogWarning("Movie prepare timed out url=" + url);
             HigurashiDiagnosticLog.Warning("Movie",
-                "Prepare timeout session=" + _movieSession.SessionId +
+                "Prepare timeout session=" + sessionId +
                 " elapsed=" + _movieSession.PrepareElapsedSeconds.ToString("F2") +
                 "s url=" + url);
-            FinishMovie("prepare-timeout");
+            FinishMovie(sessionId, "prepare-timeout");
         }
 
         private void ApplyMovieAudioVolume()
@@ -3990,15 +4019,15 @@ namespace Higurashi.IOS.Runtime.Buriko
             }
         }
 
-        private void OnMoviePrepared(VideoPlayer player)
+        private void OnMoviePrepared(int sessionId, VideoPlayer player)
         {
-            if (!MovieVisible || player != _videoPlayer ||
-                !_movieSession.TryMarkPrepared(player.url))
+            if (!MovieVisible || player == null || player != _videoPlayer ||
+                !_movieSession.TryMarkPrepared(sessionId, player.url))
             {
                 return;
             }
 
-            HigurashiDiagnosticLog.Info("Movie", "Prepared session=" + _movieSession.SessionId +
+            HigurashiDiagnosticLog.Info("Movie", "Prepared session=" + sessionId +
                 " url=" + player.url +
                 " size=" + player.width + "x" + player.height +
                 " frames=" + player.frameCount);
@@ -4006,70 +4035,107 @@ namespace Higurashi.IOS.Runtime.Buriko
             player.Play();
         }
 
-        private void OnMovieStarted(VideoPlayer player)
+        private void OnMovieStarted(int sessionId, VideoPlayer player)
         {
-            if (!MovieVisible || player != _videoPlayer ||
-                !_movieSession.TryMarkStarted(player.url))
+            if (!MovieVisible || player == null || player != _videoPlayer ||
+                !_movieSession.TryMarkStarted(sessionId, player.url))
             {
                 return;
             }
 
             ApplyMovieAudioVolume();
-            HigurashiDiagnosticLog.Info("Movie", "Started session=" + _movieSession.SessionId +
+            HigurashiDiagnosticLog.Info("Movie", "Started session=" + sessionId +
                 " url=" + player.url);
         }
 
-        private void OnMovieEnded(VideoPlayer player)
+        private void OnMovieEnded(int sessionId, VideoPlayer player)
         {
-            if (!MovieVisible || player != _videoPlayer ||
-                !_movieSession.TryAcceptPlaybackEvent(player.url))
+            if (!MovieVisible || player == null || player != _videoPlayer ||
+                !_movieSession.TryAcceptPlaybackEvent(sessionId, player.url))
             {
                 return;
             }
 
-            FinishMovie("completed");
+            FinishMovie(sessionId, "completed");
         }
 
-        private void OnMovieError(VideoPlayer player, string message)
+        private void OnMovieError(int sessionId, VideoPlayer player, string message)
         {
-            if (!MovieVisible || player != _videoPlayer ||
-                !_movieSession.TryAcceptPlaybackEvent(player.url))
+            if (!MovieVisible || player == null || player != _videoPlayer ||
+                !_movieSession.TryAcceptPlaybackEvent(sessionId, player.url))
             {
                 return;
             }
 
             Debug.LogWarning("Movie playback failed url=" + player.url + ": " + message);
-            HigurashiDiagnosticLog.Warning("Movie", "Playback failed session=" + _movieSession.SessionId +
+            HigurashiDiagnosticLog.Warning("Movie", "Playback failed session=" + sessionId +
                 " url=" + player.url + " message=" + message);
-            FinishMovie("error");
+            FinishMovie(sessionId, "error");
         }
 
-        private void FinishMovie(string reason)
+        private void FinishMovie(int sessionId, string reason)
         {
-            if (!_movieSession.TryFinish())
+            if (!_movieSession.TryFinish(sessionId))
             {
                 return;
             }
 
-            if (_videoPlayer != null)
-            {
-                _videoPlayer.Stop();
-            }
             MovieVisible = false;
-            HigurashiDiagnosticLog.Info("Movie", "Finished session=" + _movieSession.SessionId +
+            ReleaseActiveVideoPlayer();
+            HigurashiDiagnosticLog.Info("Movie", "Finished session=" + sessionId +
                 " reason=" + reason);
             MovieFinished?.Invoke();
         }
 
         private void CancelActiveMovie()
         {
-            var wasActive = _movieSession.IsActive || MovieVisible;
             _movieSession.Cancel();
-            if (wasActive && _videoPlayer != null)
-            {
-                _videoPlayer.Stop();
-            }
             MovieVisible = false;
+            ReleaseActiveVideoPlayer();
+        }
+
+        private void ReleaseActiveVideoPlayer()
+        {
+            var player = _videoPlayer;
+            _videoPlayer = null;
+            var preparedHandler = _moviePreparedHandler;
+            var startedHandler = _movieStartedHandler;
+            var endedHandler = _movieEndedHandler;
+            var errorHandler = _movieErrorHandler;
+            _moviePreparedHandler = null;
+            _movieStartedHandler = null;
+            _movieEndedHandler = null;
+            _movieErrorHandler = null;
+            if (player == null)
+            {
+                return;
+            }
+
+            if (preparedHandler != null)
+            {
+                player.prepareCompleted -= preparedHandler;
+            }
+            if (startedHandler != null)
+            {
+                player.started -= startedHandler;
+            }
+            if (endedHandler != null)
+            {
+                player.loopPointReached -= endedHandler;
+            }
+            if (errorHandler != null)
+            {
+                player.errorReceived -= errorHandler;
+            }
+            try
+            {
+                player.Stop();
+            }
+            catch
+            {
+                // Ignore stop errors while tearing down a finished/cancelled player.
+            }
+            Destroy(player);
         }
 
         private bool SetBackground(string textureName, BurikoMemory memory, bool clearLayers = true,
