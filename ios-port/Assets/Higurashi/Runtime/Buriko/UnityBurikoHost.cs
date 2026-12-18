@@ -734,8 +734,10 @@ namespace Higurashi.IOS.Runtime.Buriko
                     return BurikoHostResponse.Continue;
                 case 37:
                 {
-                    var speed = (256f - Int(invocation, 0, memory)) * 5f / 1000f;
-                    var duration = ShakeDuration(speed, Int(invocation, 4, memory));
+                    var episode = HigurashiActiveChapter.Profile.EpisodeNumber;
+                    var speed = SceneShakePolicy.SpeedSeconds(episode, Int(invocation, 0, memory));
+                    var duration = SceneShakePolicy.DurationSeconds(
+                        episode, speed, Int(invocation, 4, memory));
                     StartScreenShake(Int(invocation, 3, memory), Int(invocation, 1, memory),
                         Int(invocation, 2, memory), speed, duration);
                     return AnimationResponse(duration, invocation.Arguments[5].AsBool(memory));
@@ -745,11 +747,12 @@ namespace Higurashi.IOS.Runtime.Buriko
                     return BurikoHostResponse.Continue;
                 case 39:
                 {
-                    var speed = (256f - Int(invocation, 0, memory)) * 5f / 1000f;
-                    var loops = Int(invocation, 4, memory);
-                    var duration = ShakeDuration(speed, loops);
+                    var episode = HigurashiActiveChapter.Profile.EpisodeNumber;
+                    var speed = SceneShakePolicy.SpeedSeconds(episode, Int(invocation, 0, memory));
+                    var duration = SceneShakePolicy.DurationSeconds(
+                        episode, speed, Int(invocation, 4, memory));
                     StartWindowShake(Int(invocation, 3, memory), Int(invocation, 1, memory),
-                        Int(invocation, 2, memory), speed, loops);
+                        Int(invocation, 2, memory), speed, duration);
                     return AnimationResponse(duration, invocation.Arguments[5].AsBool(memory));
                 }
                 case 40:
@@ -4187,6 +4190,11 @@ namespace Higurashi.IOS.Runtime.Buriko
             UpdateLastRealBackgroundAspect(nextTexture, memory);
             _backgroundTransitionStartedAt = Time.unscaledTime;
             _backgroundTransitionDuration = Mathf.Max(0f, duration);
+            if (PresentationAspectPolicy.ShouldResetViewportOnSceneChange(
+                    clearLayers, skippedByGHideCg: false))
+            {
+                ResetEnlargeImmediate();
+            }
             if (clearLayers)
             {
                 _previousSceneLayers.Clear();
@@ -5164,13 +5172,13 @@ namespace Higurashi.IOS.Runtime.Buriko
         }
 
         private void StartWindowShake(int vector, int level, int attenuation, float speed,
-            int loopCount)
+            float duration)
         {
             _windowShakeVector = vector;
             _windowShakeIntensity = Mathf.Max(0f, level);
             _windowShakeAttenuation = Mathf.Clamp01(attenuation / 100f);
             _windowShakeSwingDuration = Mathf.Max(0.01f, speed);
-            _windowShakeDuration = ShakeDuration(speed, loopCount);
+            _windowShakeDuration = Mathf.Max(0f, duration);
             _windowShakeStartedAt = Time.unscaledTime;
         }
 
@@ -5210,17 +5218,6 @@ namespace Higurashi.IOS.Runtime.Buriko
                 _enlargeFromScale = _enlargeTargetScale;
                 _enlargeFromTranslation = _enlargeTargetTranslation;
             }
-        }
-
-        private static float ShakeDuration(float speed, int loopCount)
-        {
-            if (loopCount <= 0)
-            {
-                return 0f;
-            }
-
-            var swing = Mathf.Max(0.01f, speed);
-            return swing * loopCount + swing * 0.5f + loopCount * 0.01f;
         }
 
         private static Vector2 ShakeOffset(float elapsed, float duration, float swing,

@@ -107,6 +107,8 @@ internal static class Program
             ChapterNewTipsButtonAlwaysUsesScopeNewOnlyRegardlessOfLegacyScope,
             MoviePlaybackSessionHandlesPrepareTimeoutStaleCallbacksAndPause,
             MoviePlaybackPolicyResolvesDirectAudioVolumeAndMuteSafely,
+            SceneViewportResetAppliesOnlyToNonSkippedSceneChanges,
+            SceneShakePolicyMatchesPcEarlyAndLateEpisodeFormulas,
             TimelineCopyAllAndRestoreAllPreserveItemsAndCursor,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
@@ -3534,6 +3536,64 @@ internal static class Program
             true, true, 1, false, 0, out var vNoVol, out var mNoVol, out var aNoVol));
         Equal(0f, vNoVol);
         True(mNoVol && !aNoVol);
+    }
+
+    private static void SceneViewportResetAppliesOnlyToNonSkippedSceneChanges()
+    {
+        // DrawScene / DrawSceneWithMask / ChangeScene / FadeScene (clearLayers=true) reset viewport when not skipped.
+        True(PresentationAspectPolicy.ShouldResetViewportOnSceneChange(
+            clearLayers: true, skippedByGHideCg: false));
+        // GHideCG-skipped DrawScene must NOT reset an active viewport enlarge.
+        True(!PresentationAspectPolicy.ShouldResetViewportOnSceneChange(
+            clearLayers: true, skippedByGHideCg: true));
+        // DrawBG / FadeBG / DrawBGWithMask (clearLayers=false) never implicitly reset viewport.
+        True(!PresentationAspectPolicy.ShouldResetViewportOnSceneChange(
+            clearLayers: false, skippedByGHideCg: false));
+        True(!PresentationAspectPolicy.ShouldResetViewportOnSceneChange(
+            clearLayers: false, skippedByGHideCg: true));
+    }
+
+    private static void SceneShakePolicyMatchesPcEarlyAndLateEpisodeFormulas()
+    {
+        // EP01-04 use early PC speed = raw / 1000f; EP05-08 use late PC speed = (256 - raw) * 5 / 1000f.
+        for (var ep = 1; ep <= 4; ep++)
+        {
+            True(SceneShakePolicy.UsesEarlySpeedFormula(ep));
+        }
+        for (var ep = 5; ep <= 8; ep++)
+        {
+            True(!SceneShakePolicy.UsesEarlySpeedFormula(ep));
+        }
+
+        // EP01 real script samples: zonik_003_vm0x_n01:36, onik_011:2092, onik_015:2344 ->
+        // StartShakingOfAllObjects(1, 50, 10, 4, 20, ...) must compute 0.30s, not ~26.34s.
+        var ep01Speed = SceneShakePolicy.SpeedSeconds(1, 1);
+        True(Math.Abs(ep01Speed - 0.001f) < 1e-6f);
+        var ep01Duration = SceneShakePolicy.DurationSeconds(1, ep01Speed, 20);
+        True(Math.Abs(ep01Duration - 0.30f) < 1e-5f);
+
+        // EP01-04 non-clamped speed (raw=50 -> 0.05s, loops=10 -> 0.55s).
+        var ep04Speed = SceneShakePolicy.SpeedSeconds(4, 50);
+        True(Math.Abs(ep04Speed - 0.05f) < 1e-6f);
+        var ep04Duration = SceneShakePolicy.DurationSeconds(4, ep04Speed, 10);
+        True(Math.Abs(ep04Duration - 0.55f) < 1e-5f);
+
+        // EP05-08 late formula: raw=240 -> (256-240)*5/1000 = 0.08s; loops=10 -> 0.08*10 + 10*0.01 + 0.04 = 0.94s.
+        var ep05Speed = SceneShakePolicy.SpeedSeconds(5, 240);
+        True(Math.Abs(ep05Speed - 0.08f) < 1e-6f);
+        var ep05Duration = SceneShakePolicy.DurationSeconds(5, ep05Speed, 10);
+        True(Math.Abs(ep05Duration - 0.94f) < 1e-5f);
+
+        // EP05-08 clamped speed edge (raw=256 -> speed=0, swing=0.01s, timetoswitch=0; loops=10 -> 0.20s).
+        var ep08Speed = SceneShakePolicy.SpeedSeconds(8, 256);
+        True(Math.Abs(ep08Speed - 0f) < 1e-6f);
+        var ep08Duration = SceneShakePolicy.DurationSeconds(8, ep08Speed, 10);
+        True(Math.Abs(ep08Duration - 0.20f) < 1e-5f);
+
+        // Zero or negative loop counts always return 0 duration.
+        Equal(0f, SceneShakePolicy.DurationSeconds(1, ep01Speed, 0));
+        Equal(0f, SceneShakePolicy.DurationSeconds(8, ep05Speed, 0));
+        Equal(0f, SceneShakePolicy.DurationSeconds(1, ep01Speed, -3));
     }
 
     private static void TimelineCopyAllAndRestoreAllPreserveItemsAndCursor()

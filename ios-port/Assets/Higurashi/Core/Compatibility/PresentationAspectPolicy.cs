@@ -30,6 +30,18 @@ namespace Higurashi.IOS.Compatibility
             return 480f * AspectForBackgroundStyle(backgroundStyleIndex);
         }
 
+        /// <summary>
+        /// PC SceneController.DrawScene / DrawSceneWithMask reset viewport scale and
+        /// offset via ResetViewportSize() once the draw is not skipped by MODSkipImage
+        /// (GHideCG). DrawBG / FadeBG / DrawBGWithMask do not reset the viewport.
+        /// </summary>
+        public static bool ShouldResetViewportOnSceneChange(
+            bool clearLayers,
+            bool skippedByGHideCg)
+        {
+            return clearLayers && !skippedByGHideCg;
+        }
+
         public static float Resolve(string declaredAspect, float backgroundWidth,
             float backgroundHeight)
         {
