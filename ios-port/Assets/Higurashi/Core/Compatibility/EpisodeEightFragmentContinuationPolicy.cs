@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Higurashi.IOS.Buriko;
 
 namespace Higurashi.IOS.Compatibility
@@ -8,6 +9,9 @@ namespace Higurashi.IOS.Compatibility
         public const int ResumeStoryJumpValue = 9;
         // flow.Game writes ChapterNumber = 8 right after StartFragmentLoop returns.
         public const int CompletedFragmentChapterNumber = 8;
+        // Distinct non-positive identifier for kakera_miss so it stays isolated
+        // from both main story and regular fragments 1..52.
+        public const int FragmentMissId = 0;
 
         public static int TryParseFragmentIdFromScript(string scriptName)
         {
@@ -35,6 +39,44 @@ namespace Higurashi.IOS.Compatibility
                    id >= 1 && id <= 52
                 ? id
                 : -1;
+        }
+
+        public static bool IsFragmentMissScript(string scriptName)
+        {
+            return !string.IsNullOrWhiteSpace(scriptName) &&
+                   string.Equals(scriptName.Trim(), "kakera_miss", System.StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Resolves the active EP08 fragment identifier from a top-to-bottom call
+        /// stack so helper scripts called from inside a fragment keep the parent
+        /// fragment's identity instead of falling back to main-story scope.
+        /// Returns 1..52 for _kakera01.._kakera52 (including _kakera50_02),
+        /// FragmentMissId (0) for kakera_miss, or -1 if no fragment script is active.
+        /// </summary>
+        public static int TryResolveFragmentIdFromCallStack(IReadOnlyList<string> scriptNamesTopToBottom)
+        {
+            if (scriptNamesTopToBottom == null)
+            {
+                return -1;
+            }
+
+            for (var i = 0; i < scriptNamesTopToBottom.Count; i++)
+            {
+                var name = scriptNamesTopToBottom[i];
+                var id = TryParseFragmentIdFromScript(name);
+                if (id > 0)
+                {
+                    return id;
+                }
+
+                if (IsFragmentMissScript(name))
+                {
+                    return FragmentMissId;
+                }
+            }
+
+            return -1;
         }
 
         public static bool ShouldContinueStoryAfterFragment50(

@@ -65,16 +65,20 @@ namespace Higurashi.IOS.Runtime
         private bool _initializationAttempted;
         private RuntimeCheckpoint _titleCheckpoint;
         private RuntimeCheckpoint _tipsLibraryReturnCheckpoint;
+        private SuspendedTimelineState _tipsSuspendedTimeline;
         private RuntimeCheckpoint _standaloneTipsTitleCheckpoint;
         private RuntimeCheckpoint _bonusContentReturnCheckpoint;
         private RuntimeCheckpoint _storyChoiceCheckpoint;
         private int _tipsLibraryReturnCallDepth;
         private int _bonusContentReturnCallDepth;
         private int _timelineChapterNumber = -1;
+        private TimelineScope _timelineScope;
         private readonly BadEndingTrackingState _badEndingState = new BadEndingTrackingState();
         private bool _badEndingDecisionVisible => _badEndingState.BadEndingDecisionVisible;
         private string _lastStoryChoiceRefusalKey = string.Empty;
         private int _activeFragmentId = -1;
+        private int _fragmentSessionId;
+        private int _tipSessionId;
         private bool _pendingFragment50ContinuationAutoSave;
         private int _cachedPersistedGlobalTipsProgress = -1;
         private int _lastPersistedRedBox = int.MinValue;
@@ -759,8 +763,9 @@ namespace Higurashi.IOS.Runtime
                 return false;
             }
 
-            var currentChapter = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
-            if (previous.ChapterNumber != currentChapter)
+            var currentScope = ResolveCurrentTimelineScope();
+            if (previous == null ||
+                !TimelineIsolationPolicy.CanRewindTo(currentScope, previous.Scope))
             {
                 // Put the cursor back where it was. The presentation/runtime was
                 // never restored, so this is only a timeline cursor correction.
@@ -807,6 +812,7 @@ namespace Higurashi.IOS.Runtime
                 {
                     completedFragmentId = _activeFragmentId;
                     _activeFragmentId = -1;
+                    ClearTimelineForBoundary();
                     if (completedFragmentId == 51 &&
                         _runtime.Memory.GetLocalFlag("LFragment51NoticeShown") == 0)
                     {
@@ -823,6 +829,13 @@ namespace Higurashi.IOS.Runtime
                     }
                 }
 
+                if ((_host.FragmentChapterVisible || _host.FragmentListVisible) &&
+                    _timeline.Count > 0 &&
+                    _timelineScope.Kind != TimelineScopeKind.NonRewindable)
+                {
+                    ClearTimelineForBoundary();
+                }
+
                 if ((_pendingFragment50ContinuationAutoSave &&
                      string.Equals(_runtime.CurrentScriptName, "_mats_009",
                          StringComparison.OrdinalIgnoreCase)) ||
@@ -834,6 +847,10 @@ namespace Higurashi.IOS.Runtime
                 {
                     _pendingFragment50ContinuationAutoSave = false;
                     _activeFragmentId = -1;
+                    if (_timelineScope.Kind == TimelineScopeKind.FragmentReading)
+                    {
+                        ClearTimelineForBoundary();
+                    }
                     AutoSaveFragmentProgress("fragment-complete-50-story-continuation");
                     HigurashiDiagnosticLog.Info("Fragment",
                         "Fragment 50 continued into _mats_009 " + RuntimeLocation());
@@ -861,11 +878,7 @@ namespace Higurashi.IOS.Runtime
                      _host.ChapterPreviewVisible ||
                      _runtime.BlockReason == BurikoBlockReason.Completed))
                 {
-                    _fastTraversal.Stop();
-                    _autoMode = false;
-                    RestoreCheckpoint(_tipsLibraryReturnCheckpoint);
-                    _tipsLibraryReturnCheckpoint = null;
-                    _suppressInputUntilFrame = Time.frameCount + 2;
+                    RestoreTipsLibraryReturnState();
                     return;
                 }
 
@@ -876,6 +889,7 @@ namespace Higurashi.IOS.Runtime
                 {
                     RestoreCheckpoint(_bonusContentReturnCheckpoint);
                     _bonusContentReturnCheckpoint = null;
+                    ClearTimelineForBoundary();
                     CloseAllModals();
                     _extrasVisible = true;
                     SuppressInput();
@@ -924,6 +938,7 @@ namespace Higurashi.IOS.Runtime
             _autoMode = false;
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = true;
+            ClearTimelineForBoundary();
             _runtime.Memory.SetLocalFlag("TipsMode", 0);
             _runtime.Memory.SetLocalFlag("ChapterNumber",
                 EpisodeEightFragmentContinuationPolicy.CompletedFragmentChapterNumber);
@@ -961,6 +976,7 @@ namespace Higurashi.IOS.Runtime
             _autoMode = false;
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = true;
+            ClearTimelineForBoundary();
             _runtime.Memory.SetLocalFlag("TipsMode", 0);
             _runtime.Memory.SetLocalFlag("ChapterNumber",
                 EpisodeEightFragmentContinuationPolicy.CompletedFragmentChapterNumber);
@@ -1061,14 +1077,127 @@ namespace Higurashi.IOS.Runtime
             // "Title") instead of returning through the normal ViewTips path.
             // Restore before flow.Title can execute its opening waits and render
             // a one-frame chapter-opening screen.
-            _fastTraversal.Stop();
-            _autoMode = false;
-            RestoreCheckpoint(_tipsLibraryReturnCheckpoint);
-            _tipsLibraryReturnCheckpoint = null;
-            _suppressInputUntilFrame = Time.frameCount + 2;
+            RestoreTipsLibraryReturnState();
             HigurashiDiagnosticLog.Info("TIPS",
                 "Restored TIPS list before flow transition " + RuntimeLocation());
             return true;
+        }
+
+        private void RestoreTipsLibraryReturnState()
+        {
+            _fastTraversal.Stop();
+            _autoMode = false;
+            var returnCheckpoint = _tipsLibraryReturnCheckpoint;
+            var suspendedTimeline = _tipsSuspendedTimeline;
+            _tipsLibraryReturnCheckpoint = null;
+            _tipsSuspendedTimeline = null;
+            if (returnCheckpoint != null)
+            {
+                RestoreCheckpoint(returnCheckpoint);
+            }
+            if (suspendedTimeline != null)
+            {
+                _timeline.RestoreAll(suspendedTimeline.Items, suspendedTimeline.Cursor);
+                _timelineChapterNumber = suspendedTimeline.ChapterNumber;
+                _timelineScope = suspendedTimeline.Scope;
+                _activeFragmentId = suspendedTimeline.ActiveFragmentId;
+                _fragmentSessionId = suspendedTimeline.FragmentSessionId;
+            }
+            else
+            {
+                ClearTimelineForBoundary();
+            }
+            _suppressInputUntilFrame = Time.frameCount + 2;
+        }
+
+        private void ClearTimelineForBoundary()
+        {
+            _timeline.Clear();
+            _timelineChapterNumber = -1;
+            _timelineScope = default;
+        }
+
+        private TimelineScope ResolveCurrentTimelineScope(bool useZeroSessionId = false)
+        {
+            if (_runtime == null || _host == null)
+            {
+                return default;
+            }
+
+            var episode = HigurashiActiveChapter.Profile.EpisodeNumber;
+            var chapter = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
+            var isNonRewindableSurface =
+                _host.TitleVisible ||
+                _host.CreditsVisible ||
+                _host.MovieVisible ||
+                _host.ChapterPreviewVisible ||
+                _host.TipsChapterVisible ||
+                _host.TipsListVisible ||
+                _host.FragmentChapterVisible ||
+                _host.FragmentListVisible;
+
+            var isTipScript = _host.TipReading ||
+                              TimelineIsolationPolicy.IsTipScriptName(_runtime.CurrentScriptName);
+            var fragmentId = -1;
+            if (!isNonRewindableSurface && !isTipScript && episode == 8)
+            {
+                fragmentId = ResolveActiveFragmentIdFromRuntime();
+            }
+
+            var descriptor = new TimelineSurfaceDescriptor(
+                episode,
+                chapter,
+                fragmentId,
+                _host.TipReading,
+                isTipScript,
+                isNonRewindableSurface);
+            return TimelineIsolationPolicy.ResolveScope(
+                descriptor,
+                activeFragmentSessionId: useZeroSessionId ? 0 : _fragmentSessionId,
+                activeTipSessionId: useZeroSessionId ? 0 : _tipSessionId);
+        }
+
+        private int ResolveActiveFragmentIdFromRuntime()
+        {
+            if (_runtime == null || HigurashiActiveChapter.Profile.EpisodeNumber != 8)
+            {
+                return -1;
+            }
+
+            var direct = EpisodeEightFragmentContinuationPolicy.TryParseFragmentIdFromScript(
+                _runtime.CurrentScriptName);
+            if (direct > 0)
+            {
+                return direct;
+            }
+
+            if (EpisodeEightFragmentContinuationPolicy.IsFragmentMissScript(_runtime.CurrentScriptName))
+            {
+                return EpisodeEightFragmentContinuationPolicy.FragmentMissId;
+            }
+
+            if (_runtime.CallDepth > 1 &&
+                (_activeFragmentId > 0 || _runtime.Memory.GetLocalFlag("LFragmentLoop") > 0))
+            {
+                var snapshot = _runtime.CaptureSnapshot();
+                var stackNames = new List<string>(1 + snapshot.CallersTopToBottom.Length)
+                {
+                    snapshot.Current.ScriptName
+                };
+                for (var i = 0; i < snapshot.CallersTopToBottom.Length; i++)
+                {
+                    stackNames.Add(snapshot.CallersTopToBottom[i].ScriptName);
+                }
+
+                var resolved = EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+                    stackNames);
+                if (resolved >= 0)
+                {
+                    return resolved;
+                }
+            }
+
+            return -1;
         }
 
         private void CaptureDialogueCheckpoint()
@@ -1080,17 +1209,26 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
-            var chapter = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
-            if (_timelineChapterNumber != chapter)
+            var currentScope = ResolveCurrentTimelineScope();
+            if (!currentScope.IsRewindable)
             {
-                // A chapter boundary is a hard rewind floor. The first dialogue
-                // captured below becomes the earliest reachable checkpoint.
-                _timeline.Clear();
-                _timelineChapterNumber = chapter;
-                HigurashiDiagnosticLog.Info("Timeline",
-                    "Chapter boundary reset; chapter=" + chapter + " " + RuntimeLocation());
+                _capturedDialogueSerial = _host.DialogueSerial;
+                return;
             }
-            _timeline.Push(CaptureCurrentCheckpoint());
+
+            if (_timelineChapterNumber != currentScope.ChapterNumber ||
+                _timelineScope != currentScope)
+            {
+                // A chapter, fragment-reading session, or TIPS session boundary
+                // is a hard rewind floor. The first dialogue captured below
+                // becomes the earliest reachable checkpoint.
+                _timeline.Clear();
+                _timelineChapterNumber = currentScope.ChapterNumber;
+                _timelineScope = currentScope;
+                HigurashiDiagnosticLog.Info("Timeline",
+                    "Scope boundary reset; scope=" + currentScope + " " + RuntimeLocation());
+            }
+            _timeline.Push(CaptureCurrentCheckpoint(currentScope));
             _capturedDialogueSerial = _host.DialogueSerial;
             _dialoguesSinceAutoSave++;
             MaybeAutoSave(false);
@@ -1133,13 +1271,32 @@ namespace Higurashi.IOS.Runtime
             }
             _capturedDialogueSerial = _host.DialogueSerial;
             _timelineChapterNumber = checkpoint.ChapterNumber;
+            if (checkpoint.Scope.Kind != TimelineScopeKind.None)
+            {
+                _timelineScope = checkpoint.Scope;
+                if (checkpoint.Scope.Kind == TimelineScopeKind.FragmentReading &&
+                    checkpoint.Scope.SessionId > 0)
+                {
+                    _fragmentSessionId = Math.Max(_fragmentSessionId, checkpoint.Scope.SessionId);
+                }
+                else if (checkpoint.Scope.Kind == TimelineScopeKind.TipReading &&
+                         checkpoint.Scope.SessionId > 0)
+                {
+                    _tipSessionId = Math.Max(_tipSessionId, checkpoint.Scope.SessionId);
+                }
+            }
+            else
+            {
+                _timelineScope = ResolveCurrentTimelineScope();
+            }
             _runtimeStatus = "Restored " + _runtime.CurrentScriptName + ":" + _runtime.CurrentLine;
             HigurashiDiagnosticLog.Info("Timeline",
                 "Restored checkpoint chapter=" + checkpoint.ChapterNumber +
+                " scope=" + _timelineScope +
                 " script=" + checkpoint.ScriptName + " line=" + checkpoint.LineNumber);
         }
 
-        private RuntimeCheckpoint CaptureCurrentCheckpoint()
+        private RuntimeCheckpoint CaptureCurrentCheckpoint(TimelineScope? scopeOverride = null)
         {
             byte[] runtimeState;
             byte[] presentationState;
@@ -1154,13 +1311,15 @@ namespace Higurashi.IOS.Runtime
                 presentationState = stream.ToArray();
             }
 
+            var scope = scopeOverride ?? ResolveCurrentTimelineScope();
             return new RuntimeCheckpoint(
                 Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber")),
                 _host.AppendNext,
                 _runtime.CurrentScriptName,
                 _runtime.CurrentLine,
                 runtimeState,
-                presentationState);
+                presentationState,
+                scope);
         }
 
         private void CaptureStoryChoiceCheckpointIfNeeded()
@@ -2048,7 +2207,10 @@ namespace Higurashi.IOS.Runtime
                 _activeFragmentId = -1;
                 _pendingFragment50ContinuationAutoSave = false;
                 _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
-                _timeline.Clear();
+                _tipsLibraryReturnCheckpoint = null;
+                _tipsSuspendedTimeline = null;
+                _standaloneTipsTitleCheckpoint = null;
+                ClearTimelineForBoundary();
                 ResetStoryChoiceState();
                 _runtime.CallScriptFromUi(BonusContentScript);
                 CloseAllModals();
@@ -2081,9 +2243,16 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
+            _fastTraversal.Stop();
+            _autoMode = false;
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = false;
             _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
+            _tipsLibraryReturnCheckpoint = null;
+            _tipsSuspendedTimeline = null;
+            _standaloneTipsTitleCheckpoint = null;
+            _bonusContentReturnCheckpoint = null;
+            ClearTimelineForBoundary();
             ResetStoryChoiceState();
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
@@ -2101,6 +2270,8 @@ namespace Higurashi.IOS.Runtime
 
             _fastTraversal.Stop();
             _autoMode = false;
+            _activeFragmentId = -1;
+            ClearTimelineForBoundary();
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
             HigurashiDiagnosticLog.Info("Fragment",
@@ -2117,6 +2288,7 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
+            ClearTimelineForBoundary();
             AutoSaveFragmentProgress("fragment-list-return-overview");
             if (!_host.ExitFragmentList(_runtime.Memory))
             {
@@ -2125,6 +2297,7 @@ namespace Higurashi.IOS.Runtime
 
             _fastTraversal.Stop();
             _autoMode = false;
+            _activeFragmentId = -1;
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
             HigurashiDiagnosticLog.Info("Fragment",
@@ -2166,6 +2339,11 @@ namespace Higurashi.IOS.Runtime
             }
 
             _activeFragmentId = selectedFragmentId;
+            _fragmentSessionId++;
+            _timeline.Clear();
+            _timelineChapterNumber = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
+            _timelineScope = TimelineScope.Fragment(
+                _timelineChapterNumber, selectedFragmentId, _fragmentSessionId);
 
             _fastTraversal.Stop();
             _autoMode = false;
@@ -2175,8 +2353,8 @@ namespace Higurashi.IOS.Runtime
             _runtime.CallScriptFromUi(scriptName);
             _suppressInputUntilFrame = Time.frameCount + 2;
             HigurashiDiagnosticLog.Info("Fragment",
-                "Started script=" + scriptName + " read=" +
-                _runtime.Memory.GetLocalFlag("LFragmentRead") + " page=" +
+                "Started script=" + scriptName + " session=" + _fragmentSessionId +
+                " read=" + _runtime.Memory.GetLocalFlag("LFragmentRead") + " page=" +
                 _runtime.Memory.GetLocalFlag("LFragmentPage") +
                 " clearedFragmentAudio=true " + RuntimeLocation());
             DriveRuntime(false);
@@ -2206,6 +2384,7 @@ namespace Higurashi.IOS.Runtime
             }
 
             _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
+            ClearTimelineForBoundary();
             TryPersistChapterJumpUnlockProgress(completedChapter + 1);
             UnlockTipsThroughChapter(Math.Max(0, completedChapter));
 
@@ -2264,6 +2443,7 @@ namespace Higurashi.IOS.Runtime
                 {
                     RestoreCheckpoint(titleCheckpoint);
                 }
+                ClearTimelineForBoundary();
                 CloseAllModals();
                 _extrasVisible = true;
             }
@@ -2289,22 +2469,37 @@ namespace Higurashi.IOS.Runtime
             }
 
             var returnCheckpoint = CaptureCurrentCheckpoint();
+            var suspendedItems = _timeline.CopyAll(out var suspendedCursor);
+            var suspendedTimeline = new SuspendedTimelineState(
+                suspendedItems,
+                suspendedCursor,
+                _timelineChapterNumber,
+                _timelineScope,
+                _activeFragmentId,
+                _fragmentSessionId);
             if (!_host.TryStartSelectedTip(_runtime.Memory, out var scriptName))
             {
                 return;
             }
 
             // Both the chapter-end TIPS flow and the main-menu standalone
-            // library must return to the exact list that launched the tip.
+            // library must return to the exact list that launched the tip,
+            // and keep the caller's rewind timeline strictly isolated.
             _tipsLibraryReturnCheckpoint = returnCheckpoint;
             _tipsLibraryReturnCallDepth = _runtime.CallDepth;
+            _tipsSuspendedTimeline = suspendedTimeline;
+            _tipSessionId++;
+            _timeline.Clear();
+            _timelineChapterNumber = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
+            _timelineScope = TimelineScope.Tip(_timelineChapterNumber, _tipSessionId);
 
             _fastTraversal.Stop();
             _autoMode = false;
             _host.StopVoices();
             _runtime.CallScriptFromUi(scriptName);
             HigurashiDiagnosticLog.Info("TIPS",
-                "Started script=" + scriptName + " standalone=" + _host.TipsLibraryStandalone);
+                "Started script=" + scriptName + " session=" + _tipSessionId +
+                " standalone=" + _host.TipsLibraryStandalone);
             _suppressInputUntilFrame = Time.frameCount + 2;
             DriveRuntime(false);
             CaptureDialogueCheckpoint();
@@ -2556,14 +2751,24 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
-            var returnCheckpoint = CaptureCurrentCheckpoint();
             var previousGlobals = _runtime.Memory.CopyGlobalFlags();
-            var previousTimelineItems = _timeline.CopyAll(out var previousTimelineCursor);
-            var previousTimelineChapter = _timelineChapterNumber;
-            var previousTipsReturn = _tipsLibraryReturnCheckpoint;
-            var previousStandaloneTipsReturn = _standaloneTipsTitleCheckpoint;
-            var previousBonusReturn = _bonusContentReturnCheckpoint;
-            var previousTipsChapterAutoSaved = _tipsChapterAutoSaveTracker.SavedChapter;
+            var rollback = new LoadRollbackSnapshot(
+                CaptureCurrentCheckpoint(),
+                _timeline.CopyAll(out var previousTimelineCursor),
+                previousTimelineCursor,
+                _timelineChapterNumber,
+                _timelineScope,
+                _tipsLibraryReturnCheckpoint,
+                _tipsLibraryReturnCallDepth,
+                _tipsSuspendedTimeline,
+                _standaloneTipsTitleCheckpoint,
+                _bonusContentReturnCheckpoint,
+                _bonusContentReturnCallDepth,
+                _tipsChapterAutoSaveTracker.SavedChapter,
+                _activeFragmentId,
+                _fragmentSessionId,
+                _tipSessionId,
+                _pendingFragment50ContinuationAutoSave);
             try
             {
                 var requestedInfo = ReadSaveSlotInfo(slot);
@@ -2585,15 +2790,7 @@ namespace Higurashi.IOS.Runtime
                         slot, out loadedTimeline, out loadedTimelineChapter);
                     if (recoveredInfo == null)
                     {
-                        RestoreLoadRollbackState(
-                            returnCheckpoint,
-                            previousTimelineItems,
-                            previousTimelineCursor,
-                            previousTimelineChapter,
-                            previousTipsReturn,
-                            previousStandaloneTipsReturn,
-                            previousBonusReturn,
-                            previousTipsChapterAutoSaved);
+                        RestoreLoadRollbackState(rollback);
                         ShowToast("该存档不是可恢复的剧情状态，且没有其他有效存档");
                         HigurashiDiagnosticLog.Warning("Load",
                             "Rejected non-story save slot=" + slot);
@@ -2604,35 +2801,52 @@ namespace Higurashi.IOS.Runtime
                 // committing timeline/return-state mutations so any exception can
                 // roll back cleanly without leaving half-committed state.
                 _runtime.Memory.MergeSessionGlobalFlags(previousGlobals);
-                var loadedCheckpoint = CaptureCurrentCheckpoint();
+                var baseScope = ResolveCurrentTimelineScope(useZeroSessionId: true);
+                var committedScope = baseScope;
+                if (baseScope.Kind == TimelineScopeKind.FragmentReading)
+                {
+                    _fragmentSessionId++;
+                    committedScope = baseScope.WithSessionId(_fragmentSessionId);
+                }
+                else if (baseScope.Kind == TimelineScopeKind.TipReading)
+                {
+                    _tipSessionId++;
+                    committedScope = baseScope.WithSessionId(_tipSessionId);
+                }
+                var loadedCheckpoint = CaptureCurrentCheckpoint(committedScope);
                 SyncGlobalTipsProgressWithMemory();
                 PersistEpisodeFourBoxFlagsIfChanged();
                 _tipsLibraryReturnCheckpoint = null;
+                _tipsSuspendedTimeline = null;
                 _standaloneTipsTitleCheckpoint = null;
                 _bonusContentReturnCheckpoint = null;
                 _timeline.Clear();
                 _timelineChapterNumber = loadedTimelineChapter;
-                if (loadedTimeline != null)
+                if (committedScope.IsRewindable)
                 {
-                    for (var i = 0; i < loadedTimeline.Count; i++)
+                    if (loadedTimeline != null)
                     {
-                        _timeline.Push(loadedTimeline[i]);
+                        for (var i = 0; i < loadedTimeline.Count; i++)
+                        {
+                            _timeline.Push(loadedTimeline[i].WithScope(committedScope));
+                        }
+                    }
+                    if (!_timeline.TryGetCurrent(out var restoredCurrent) ||
+                        restoredCurrent.ChapterNumber != loadedCheckpoint.ChapterNumber ||
+                        !string.Equals(restoredCurrent.ScriptName, loadedCheckpoint.ScriptName,
+                            StringComparison.OrdinalIgnoreCase) ||
+                        restoredCurrent.LineNumber != loadedCheckpoint.LineNumber)
+                    {
+                        if (restoredCurrent != null &&
+                            restoredCurrent.ChapterNumber != loadedCheckpoint.ChapterNumber)
+                        {
+                            _timeline.Clear();
+                        }
+                        _timeline.Push(loadedCheckpoint);
                     }
                 }
-                if (!_timeline.TryGetCurrent(out var restoredCurrent) ||
-                    restoredCurrent.ChapterNumber != loadedCheckpoint.ChapterNumber ||
-                    !string.Equals(restoredCurrent.ScriptName, loadedCheckpoint.ScriptName,
-                        StringComparison.OrdinalIgnoreCase) ||
-                    restoredCurrent.LineNumber != loadedCheckpoint.LineNumber)
-                {
-                    if (restoredCurrent != null &&
-                        restoredCurrent.ChapterNumber != loadedCheckpoint.ChapterNumber)
-                    {
-                        _timeline.Clear();
-                    }
-                    _timeline.Push(loadedCheckpoint);
-                }
-                _timelineChapterNumber = loadedCheckpoint.ChapterNumber;
+                _timelineChapterNumber = committedScope.ChapterNumber;
+                _timelineScope = committedScope;
                 if (_host.TipsChapterVisible)
                 {
                     _tipsChapterAutoSaveTracker.Restore(ChapterProgressCount(_host.CurrentChapterNumber));
@@ -2660,6 +2874,7 @@ namespace Higurashi.IOS.Runtime
                 HigurashiDiagnosticLog.Info("Load",
                     "Loaded slot=" + slot + " recoveredSlot=" +
                     (recoveredInfo == null ? -1 : recoveredInfo.Slot) +
+                    " scope=" + _timelineScope +
                     " timeline=" + _timeline.Count +
                     " cursor=" + _timeline.Cursor + " " + RuntimeLocation());
             }
@@ -2667,15 +2882,7 @@ namespace Higurashi.IOS.Runtime
             {
                 try
                 {
-                    RestoreLoadRollbackState(
-                        returnCheckpoint,
-                        previousTimelineItems,
-                        previousTimelineCursor,
-                        previousTimelineChapter,
-                        previousTipsReturn,
-                        previousStandaloneTipsReturn,
-                        previousBonusReturn,
-                        previousTipsChapterAutoSaved);
+                    RestoreLoadRollbackState(rollback);
                 }
                 catch
                 {
@@ -2688,31 +2895,32 @@ namespace Higurashi.IOS.Runtime
             }
         }
 
-        private void RestoreLoadRollbackState(
-            RuntimeCheckpoint returnCheckpoint,
-            RuntimeCheckpoint[] previousTimelineItems,
-            int previousTimelineCursor,
-            int previousTimelineChapter,
-            RuntimeCheckpoint previousTipsReturn,
-            RuntimeCheckpoint previousStandaloneTipsReturn,
-            RuntimeCheckpoint previousBonusReturn,
-            int previousTipsChapterAutoSaved)
+        private void RestoreLoadRollbackState(LoadRollbackSnapshot rollback)
         {
             try
             {
-                RestoreCheckpoint(returnCheckpoint, preserveSessionGlobals: false);
+                RestoreCheckpoint(rollback.ReturnCheckpoint, preserveSessionGlobals: false);
             }
             finally
             {
-                // RestoreCheckpoint overwrites _timelineChapterNumber with the VM's
-                // chapter; reapply the caller's original timeline & return snapshots
-                // afterwards so both rejection and mid-commit failures roll back losslessly.
-                _timeline.RestoreAll(previousTimelineItems, previousTimelineCursor);
-                _timelineChapterNumber = previousTimelineChapter;
-                _tipsLibraryReturnCheckpoint = previousTipsReturn;
-                _standaloneTipsTitleCheckpoint = previousStandaloneTipsReturn;
-                _bonusContentReturnCheckpoint = previousBonusReturn;
-                _tipsChapterAutoSaveTracker.Restore(previousTipsChapterAutoSaved);
+                // RestoreCheckpoint overwrites _timelineChapterNumber and _timelineScope
+                // with the VM's state; reapply the caller's original timeline & return
+                // snapshots afterwards so both rejection and mid-commit failures roll
+                // back losslessly.
+                _timeline.RestoreAll(rollback.TimelineItems, rollback.TimelineCursor);
+                _timelineChapterNumber = rollback.TimelineChapter;
+                _timelineScope = rollback.TimelineScope;
+                _tipsLibraryReturnCheckpoint = rollback.TipsReturnCheckpoint;
+                _tipsLibraryReturnCallDepth = rollback.TipsReturnCallDepth;
+                _tipsSuspendedTimeline = rollback.TipsSuspendedTimeline;
+                _standaloneTipsTitleCheckpoint = rollback.StandaloneTipsTitleCheckpoint;
+                _bonusContentReturnCheckpoint = rollback.BonusContentReturnCheckpoint;
+                _bonusContentReturnCallDepth = rollback.BonusContentReturnCallDepth;
+                _tipsChapterAutoSaveTracker.Restore(rollback.TipsChapterAutoSaved);
+                _activeFragmentId = rollback.ActiveFragmentId;
+                _fragmentSessionId = rollback.FragmentSessionId;
+                _tipSessionId = rollback.TipSessionId;
+                _pendingFragment50ContinuationAutoSave = rollback.PendingFragment50ContinuationAutoSave;
             }
         }
 
@@ -2791,7 +2999,15 @@ namespace Higurashi.IOS.Runtime
                 }
                 _host.ApplySettings(_runtime.Memory, reloadVisualAssets: false);
                 loadedTimelineChapter = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
-                loadedTimeline = ReadPersistedTimeline(stream, loadedTimelineChapter);
+                var expectedScope = ResolveCurrentTimelineScope(useZeroSessionId: true);
+                loadedTimeline = ReadPersistedTimeline(
+                    stream,
+                    loadedTimelineChapter,
+                    expectedScope,
+                    _runtime.Memory.GetLocalFlag("LFragmentRead"),
+                    _runtime.Memory.GetLocalFlag("FragmentRead51"),
+                    _runtime.Memory.GetLocalFlag("LFragment51NoticeShown"),
+                    _runtime.Memory.GetLocalFlag("LFragmentMiss"));
             }
             HigurashiDiagnosticLog.Info("LoadIO",
                 "State restored file=" + Path.GetFileName(path) + " surface=" +
@@ -2821,8 +3037,7 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
-            var fragmentId = EpisodeEightFragmentContinuationPolicy.TryParseFragmentIdFromScript(
-                _runtime.CurrentScriptName);
+            var fragmentId = ResolveActiveFragmentIdFromRuntime();
             if (fragmentId > 0)
             {
                 _activeFragmentId = fragmentId;
@@ -3006,25 +3221,31 @@ namespace Higurashi.IOS.Runtime
         {
             var all = _timeline.CopyThroughCurrent();
             var chapter = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
-            var sameChapter = new List<RuntimeCheckpoint>(all.Length);
-            for (var i = 0; i < all.Length; i++)
+            var currentScope = ResolveCurrentTimelineScope();
+            var sameScope = new List<RuntimeCheckpoint>(all.Length);
+            if (currentScope.IsRewindable)
             {
-                if (all[i] != null && all[i].ChapterNumber == chapter)
+                for (var i = 0; i < all.Length; i++)
                 {
-                    sameChapter.Add(all[i]);
+                    if (all[i] != null &&
+                        all[i].ChapterNumber == chapter &&
+                        TimelineIsolationPolicy.CanRewindTo(currentScope, all[i].Scope))
+                    {
+                        sameScope.Add(all[i]);
+                    }
                 }
             }
 
             var selected = new List<RuntimeCheckpoint>();
-            if (sameChapter.Count > 0)
+            if (sameScope.Count > 0)
             {
-                // Always preserve the chapter's first dialogue, then keep the
-                // most recent checkpoints up to the compact persistence limit.
-                selected.Add(sameChapter[0]);
-                var start = Math.Max(1, sameChapter.Count - (PersistedTimelineLimit - 1));
-                for (var i = start; i < sameChapter.Count; i++)
+                // Always preserve the current scope's first dialogue, then keep
+                // the most recent checkpoints up to the compact persistence limit.
+                selected.Add(sameScope[0]);
+                var start = Math.Max(1, sameScope.Count - (PersistedTimelineLimit - 1));
+                for (var i = start; i < sameScope.Count; i++)
                 {
-                    selected.Add(sameChapter[i]);
+                    selected.Add(sameScope[i]);
                 }
             }
 
@@ -3040,7 +3261,21 @@ namespace Higurashi.IOS.Runtime
             }
         }
 
-        private List<RuntimeCheckpoint> ReadPersistedTimeline(Stream input, int expectedChapterNumber)
+        private enum PersistedTimelineEntryDecision
+        {
+            Keep,
+            SkipCrossScope,
+            RejectTimeline
+        }
+
+        private List<RuntimeCheckpoint> ReadPersistedTimeline(
+            Stream input,
+            int expectedChapterNumber,
+            TimelineScope expectedScope,
+            int expectedFragmentReadCount,
+            int expectedFragment51Read,
+            int expectedFragment51NoticeShown,
+            int expectedFragmentMiss)
         {
             var result = new List<RuntimeCheckpoint>();
             if (!input.CanSeek || input.Length - input.Position < sizeof(int) * 3)
@@ -3053,6 +3288,7 @@ namespace Higurashi.IOS.Runtime
             {
                 var activeEpisode = HigurashiActiveChapter.Profile.EpisodeNumber;
                 var globalFlagName = TipsVisibilityPolicy.GlobalProgressFlagName(activeEpisode);
+                var skippedCrossScopeCount = 0;
                 using (var reader = new BinaryReader(input, System.Text.Encoding.UTF8, true))
                 {
                     if (reader.ReadInt32() != SaveTimelineMagic)
@@ -3072,16 +3308,37 @@ namespace Higurashi.IOS.Runtime
                     for (var i = 0; i < count; i++)
                     {
                         var checkpoint = ReadPersistedCheckpoint(reader, chapter);
-                        if (!IsValidPersistedTimelineCheckpoint(
-                                checkpoint, expectedChapterNumber, activeEpisode, globalFlagName))
+                        var decision = InspectPersistedTimelineCheckpoint(
+                            checkpoint,
+                            expectedChapterNumber,
+                            expectedScope,
+                            expectedFragmentReadCount,
+                            expectedFragment51Read,
+                            expectedFragment51NoticeShown,
+                            expectedFragmentMiss,
+                            activeEpisode,
+                            globalFlagName);
+                        if (decision == PersistedTimelineEntryDecision.RejectTimeline)
                         {
                             HigurashiDiagnosticLog.Warning("Load",
                                 "Ignored corrupted or cross-episode saved rewind timeline at index=" + i);
                             result.Clear();
                             return result;
                         }
+                        if (decision == PersistedTimelineEntryDecision.SkipCrossScope)
+                        {
+                            skippedCrossScopeCount++;
+                            continue;
+                        }
                         result.Add(checkpoint);
                     }
+                }
+                if (skippedCrossScopeCount > 0)
+                {
+                    HigurashiDiagnosticLog.Info("Load",
+                        "Filtered " + skippedCrossScopeCount +
+                        " legacy cross-scope timeline checkpoint(s) for scope=" + expectedScope +
+                        " kept=" + result.Count);
                 }
             }
             catch (Exception exception)
@@ -3093,16 +3350,21 @@ namespace Higurashi.IOS.Runtime
             return result;
         }
 
-        private bool IsValidPersistedTimelineCheckpoint(
+        private PersistedTimelineEntryDecision InspectPersistedTimelineCheckpoint(
             RuntimeCheckpoint checkpoint,
             int expectedChapterNumber,
+            TimelineScope expectedScope,
+            int expectedFragmentReadCount,
+            int expectedFragment51Read,
+            int expectedFragment51NoticeShown,
+            int expectedFragmentMiss,
             int activeEpisode,
             string globalFlagName)
         {
             if (checkpoint == null || checkpoint.RuntimeState == null ||
                 checkpoint.PresentationState == null)
             {
-                return false;
+                return PersistedTimelineEntryDecision.RejectTimeline;
             }
 
             using (var runtimeStream = new MemoryStream(checkpoint.RuntimeState, false))
@@ -3115,26 +3377,87 @@ namespace Higurashi.IOS.Runtime
                     !ValidateSavedFrames(frames) ||
                     HasForeignEpisodeProgressFlag(globalFlags, activeEpisode))
                 {
-                    return false;
+                    return PersistedTimelineEntryDecision.RejectTimeline;
                 }
 
                 var normalizedInnerChapter = Math.Max(0, hasInnerChapter ? innerChapter : 0);
                 if (normalizedInnerChapter != expectedChapterNumber)
                 {
-                    return false;
+                    return PersistedTimelineEntryDecision.RejectTimeline;
                 }
 
                 if (!UnityBurikoHost.TryInspectPersistentState(hostStream, out var hostSummary))
                 {
-                    return false;
+                    return PersistedTimelineEntryDecision.RejectTimeline;
                 }
 
                 if (!HasProvenEpisodeOwnership(frames, hostSummary, globalFlags, activeEpisode))
                 {
-                    return false;
+                    return PersistedTimelineEntryDecision.RejectTimeline;
                 }
 
-                return true;
+                var frameScripts = new string[frames.Count];
+                for (var i = 0; i < frames.Count; i++)
+                {
+                    frameScripts[i] = frames[i].ScriptName;
+                }
+
+                var entryIsNonRewindable =
+                    hostSummary.TitleVisible ||
+                    hostSummary.ChapterPreviewVisible ||
+                    hostSummary.TipsChapterVisible ||
+                    hostSummary.TipsListVisible ||
+                    hostSummary.FragmentChapterVisible ||
+                    hostSummary.FragmentListVisible;
+                var entryIsTipScript =
+                    hostSummary.TipReading ||
+                    TimelineIsolationPolicy.HasTipScriptInCallStack(frameScripts);
+                var entryFragmentId = activeEpisode == 8 && !entryIsNonRewindable && !entryIsTipScript
+                    ? EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(frameScripts)
+                    : -1;
+                var entryScope = TimelineIsolationPolicy.ResolveScope(
+                    new TimelineSurfaceDescriptor(
+                        activeEpisode,
+                        normalizedInnerChapter,
+                        entryFragmentId,
+                        hostSummary.TipReading,
+                        entryIsTipScript,
+                        entryIsNonRewindable));
+
+                var entryFragmentReadCount = 0;
+                var entryFragment51Read = 0;
+                var entryFragment51NoticeShown = 0;
+                var entryFragmentMiss = 0;
+                if (expectedScope.Kind == TimelineScopeKind.FragmentReading &&
+                    entryScope.Kind == TimelineScopeKind.FragmentReading)
+                {
+                    runtimeStream.Position = 0;
+                    BurikoRuntime.TryReadPersistentLocalFlag(
+                        runtimeStream, "LFragmentRead", out entryFragmentReadCount);
+                    runtimeStream.Position = 0;
+                    BurikoRuntime.TryReadPersistentLocalFlag(
+                        runtimeStream, "FragmentRead51", out entryFragment51Read);
+                    runtimeStream.Position = 0;
+                    BurikoRuntime.TryReadPersistentLocalFlag(
+                        runtimeStream, "LFragment51NoticeShown", out entryFragment51NoticeShown);
+                    runtimeStream.Position = 0;
+                    BurikoRuntime.TryReadPersistentLocalFlag(
+                        runtimeStream, "LFragmentMiss", out entryFragmentMiss);
+                }
+
+                return TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+                    expectedScope,
+                    entryScope,
+                    expectedFragmentReadCount,
+                    entryFragmentReadCount,
+                    expectedFragment51Read,
+                    entryFragment51Read,
+                    expectedFragment51NoticeShown,
+                    entryFragment51NoticeShown,
+                    expectedFragmentMiss,
+                    entryFragmentMiss)
+                    ? PersistedTimelineEntryDecision.Keep
+                    : PersistedTimelineEntryDecision.SkipCrossScope;
             }
         }
 
@@ -3380,10 +3703,12 @@ namespace Higurashi.IOS.Runtime
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = false;
             _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
-            _timeline.Clear();
+            ClearTimelineForBoundary();
             ResetStoryChoiceState();
             _tipsLibraryReturnCheckpoint = null;
+            _tipsSuspendedTimeline = null;
             _standaloneTipsTitleCheckpoint = null;
+            _bonusContentReturnCheckpoint = null;
             RestoreCheckpoint(_titleCheckpoint);
             CloseAllModals();
             _suppressInputUntilFrame = Time.frameCount + 2;
@@ -3593,7 +3918,8 @@ namespace Higurashi.IOS.Runtime
                 string scriptName,
                 int lineNumber,
                 byte[] runtimeState,
-                byte[] presentationState)
+                byte[] presentationState,
+                TimelineScope scope = default)
             {
                 ChapterNumber = Math.Max(0, chapterNumber);
                 AppendNext = appendNext;
@@ -3601,6 +3927,7 @@ namespace Higurashi.IOS.Runtime
                 LineNumber = Math.Max(0, lineNumber);
                 RuntimeState = runtimeState ?? Array.Empty<byte>();
                 PresentationState = presentationState ?? Array.Empty<byte>();
+                Scope = scope;
             }
 
             public int ChapterNumber { get; }
@@ -3609,6 +3936,96 @@ namespace Higurashi.IOS.Runtime
             public int LineNumber { get; }
             public byte[] RuntimeState { get; }
             public byte[] PresentationState { get; }
+            public TimelineScope Scope { get; }
+
+            public RuntimeCheckpoint WithScope(TimelineScope scope)
+            {
+                return new RuntimeCheckpoint(
+                    ChapterNumber, AppendNext, ScriptName, LineNumber,
+                    RuntimeState, PresentationState, scope);
+            }
+        }
+
+        private sealed class SuspendedTimelineState
+        {
+            public SuspendedTimelineState(
+                RuntimeCheckpoint[] items,
+                int cursor,
+                int chapterNumber,
+                TimelineScope scope,
+                int activeFragmentId,
+                int fragmentSessionId)
+            {
+                Items = items ?? Array.Empty<RuntimeCheckpoint>();
+                Cursor = cursor;
+                ChapterNumber = chapterNumber;
+                Scope = scope;
+                ActiveFragmentId = activeFragmentId;
+                FragmentSessionId = fragmentSessionId;
+            }
+
+            public RuntimeCheckpoint[] Items { get; }
+            public int Cursor { get; }
+            public int ChapterNumber { get; }
+            public TimelineScope Scope { get; }
+            public int ActiveFragmentId { get; }
+            public int FragmentSessionId { get; }
+        }
+
+        private sealed class LoadRollbackSnapshot
+        {
+            public LoadRollbackSnapshot(
+                RuntimeCheckpoint returnCheckpoint,
+                RuntimeCheckpoint[] timelineItems,
+                int timelineCursor,
+                int timelineChapter,
+                TimelineScope timelineScope,
+                RuntimeCheckpoint tipsReturnCheckpoint,
+                int tipsReturnCallDepth,
+                SuspendedTimelineState tipsSuspendedTimeline,
+                RuntimeCheckpoint standaloneTipsTitleCheckpoint,
+                RuntimeCheckpoint bonusContentReturnCheckpoint,
+                int bonusContentReturnCallDepth,
+                int tipsChapterAutoSaved,
+                int activeFragmentId,
+                int fragmentSessionId,
+                int tipSessionId,
+                bool pendingFragment50ContinuationAutoSave)
+            {
+                ReturnCheckpoint = returnCheckpoint;
+                TimelineItems = timelineItems ?? Array.Empty<RuntimeCheckpoint>();
+                TimelineCursor = timelineCursor;
+                TimelineChapter = timelineChapter;
+                TimelineScope = timelineScope;
+                TipsReturnCheckpoint = tipsReturnCheckpoint;
+                TipsReturnCallDepth = tipsReturnCallDepth;
+                TipsSuspendedTimeline = tipsSuspendedTimeline;
+                StandaloneTipsTitleCheckpoint = standaloneTipsTitleCheckpoint;
+                BonusContentReturnCheckpoint = bonusContentReturnCheckpoint;
+                BonusContentReturnCallDepth = bonusContentReturnCallDepth;
+                TipsChapterAutoSaved = tipsChapterAutoSaved;
+                ActiveFragmentId = activeFragmentId;
+                FragmentSessionId = fragmentSessionId;
+                TipSessionId = tipSessionId;
+                PendingFragment50ContinuationAutoSave = pendingFragment50ContinuationAutoSave;
+            }
+
+            public RuntimeCheckpoint ReturnCheckpoint { get; }
+            public RuntimeCheckpoint[] TimelineItems { get; }
+            public int TimelineCursor { get; }
+            public int TimelineChapter { get; }
+            public TimelineScope TimelineScope { get; }
+            public RuntimeCheckpoint TipsReturnCheckpoint { get; }
+            public int TipsReturnCallDepth { get; }
+            public SuspendedTimelineState TipsSuspendedTimeline { get; }
+            public RuntimeCheckpoint StandaloneTipsTitleCheckpoint { get; }
+            public RuntimeCheckpoint BonusContentReturnCheckpoint { get; }
+            public int BonusContentReturnCallDepth { get; }
+            public int TipsChapterAutoSaved { get; }
+            public int ActiveFragmentId { get; }
+            public int FragmentSessionId { get; }
+            public int TipSessionId { get; }
+            public bool PendingFragment50ContinuationAutoSave { get; }
         }
     }
 }

@@ -110,6 +110,9 @@ internal static class Program
             SceneViewportResetAppliesOnlyToNonSkippedSceneChanges,
             SceneShakePolicyMatchesPcEarlyAndLateEpisodeFormulas,
             TimelineCopyAllAndRestoreAllPreserveItemsAndCursor,
+            EpisodeEightFragmentCallStackResolutionCoversDirectContinuationHelperAndMiss,
+            TimelineIsolationPolicySeparatesFragmentsRepeatsMainStoryAndTips,
+            TimelineIsolationPolicyFiltersLegacyPersistedCheckpointsAcrossScopesAndSessions,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
 
@@ -3618,6 +3621,130 @@ internal static class Program
         Equal(1, timeline.Cursor);
         True(timeline.TryGetCurrent(out var current) && current == 20);
         True(timeline.TryMoveNext(out var next) && next == 30);
+    }
+
+    private static void EpisodeEightFragmentCallStackResolutionCoversDirectContinuationHelperAndMiss()
+    {
+        Equal(9, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+            new[] { "_kakera09", "flow" }));
+        Equal(18, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+            new[] { "_kakera18", "flow" }));
+        // Fragment 50 natural continuation into _kakera50_02 keeps fragment id 50.
+        Equal(50, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+            new[] { "_kakera50_02", "_kakera50", "flow" }));
+        // Hidden fragment 52 keeps id 52.
+        Equal(52, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+            new[] { "_kakera52", "flow" }));
+        // Helper script called inside a fragment retains parent fragment identity.
+        Equal(18, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+            new[] { "helper_effect", "_kakera18", "flow" }));
+        // kakera_miss gets dedicated FragmentMissId (0), distinct from main story (-1).
+        Equal(EpisodeEightFragmentContinuationPolicy.FragmentMissId,
+            EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+                new[] { "kakera_miss", "flow" }));
+        // Main story and browser stacks resolve to -1.
+        Equal(-1, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+            new[] { "_mats_008", "flow" }));
+        Equal(-1, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+            new[] { "_mats_009", "flow" }));
+        Equal(-1, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
+            new[] { "flow" }));
+    }
+
+    private static void TimelineIsolationPolicySeparatesFragmentsRepeatsMainStoryAndTips()
+    {
+        // EP08 chapter 7 shares ChapterNumber=7 across _mats_008, fragments, and repeat reads.
+        var mats008 = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(8, 7, -1, false, false, false));
+        var frag09 = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(8, 7, 9, false, false, false),
+            activeFragmentSessionId: 1);
+        var frag18 = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(8, 7, 18, false, false, false),
+            activeFragmentSessionId: 2);
+        var frag50First = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(8, 7, 50, false, false, false),
+            activeFragmentSessionId: 3);
+        var frag50Second = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(8, 7, 50, false, false, false),
+            activeFragmentSessionId: 4);
+        var frag50Part2SameSession = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(8, 7, 50, false, false, false),
+            activeFragmentSessionId: 4);
+        var fragList = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(8, 7, -1, false, false, true));
+
+        // Within same fragment session (including _kakera50 -> _kakera50_02): rewind allowed.
+        True(TimelineIsolationPolicy.CanRewindTo(frag18, frag18));
+        True(TimelineIsolationPolicy.CanRewindTo(frag50Part2SameSession, frag50Second));
+        // Cross-fragment, fragment-to-main-story, and repeat-read cross-session: forbidden.
+        True(!TimelineIsolationPolicy.CanRewindTo(frag18, frag09));
+        True(!TimelineIsolationPolicy.CanRewindTo(frag18, mats008));
+        True(!TimelineIsolationPolicy.CanRewindTo(frag50Second, mats008));
+        True(!TimelineIsolationPolicy.CanRewindTo(frag50Second, frag50First));
+        True(!TimelineIsolationPolicy.CanRewindTo(fragList, frag18));
+        True(!TimelineIsolationPolicy.CanRewindTo(fragList, fragList));
+
+        // EP01 chapter 1: onik_002:9 (Story ch=1) vs onik_tips_01 (Tip ch=1) vs second tip.
+        var ep01StoryCh1 = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(1, 1, -1, false, false, false));
+        var ep01Tip1 = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(1, 1, -1, true, true, false),
+            activeTipSessionId: 1);
+        var ep01Tip2 = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(1, 1, -1, true, true, false),
+            activeTipSessionId: 2);
+
+        True(TimelineIsolationPolicy.CanRewindTo(ep01Tip1, ep01Tip1));
+        True(!TimelineIsolationPolicy.CanRewindTo(ep01StoryCh1, ep01Tip1));
+        True(!TimelineIsolationPolicy.CanRewindTo(ep01Tip1, ep01StoryCh1));
+        True(!TimelineIsolationPolicy.CanRewindTo(ep01Tip2, ep01Tip1));
+        True(TimelineIsolationPolicy.IsTipScriptName("onik_tips_01"));
+        True(TimelineIsolationPolicy.IsTipScriptName("_mats_tips_01"));
+        True(!TimelineIsolationPolicy.IsTipScriptName("onik_002"));
+        True(!TimelineIsolationPolicy.IsTipScriptName("_kakera18"));
+    }
+
+    private static void TimelineIsolationPolicyFiltersLegacyPersistedCheckpointsAcrossScopesAndSessions()
+    {
+        var ep08Story = TimelineScope.Story(7);
+        var ep08Frag09 = TimelineScope.Fragment(7, 9, 0);
+        var ep08Frag18 = TimelineScope.Fragment(7, 18, 0);
+        var ep08Frag50 = TimelineScope.Fragment(7, 50, 0);
+        var ep08Browser = TimelineScope.NonRewindable(7);
+
+        // Fragment 18 save keeps same-fragment same-progress entries, filters _mats_008 & _kakera09 & browser.
+        True(TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep08Frag18, ep08Frag18, 2, 2, 0, 0, 0, 0, 0, 0));
+        True(!TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep08Frag18, ep08Frag09, 2, 1, 0, 0, 0, 0, 0, 0));
+        True(!TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep08Frag18, ep08Story, 2, 0, 0, 0, 0, 0, 0, 0));
+        True(!TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep08Frag18, ep08Browser, 2, 2, 0, 0, 0, 0, 0, 0));
+
+        // Re-reading fragment 50 after completing 51 fragments filters an older fragment 50 session
+        // (LFragmentRead=20, FragmentRead51=0) while keeping current session (LFragmentRead=51, FragmentRead51=1).
+        True(TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep08Frag50, ep08Frag50, 51, 51, 1, 1, 1, 1, 0, 0));
+        True(!TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep08Frag50, ep08Frag50, 51, 20, 1, 0, 1, 0, 0, 0));
+        True(!TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep08Frag50, ep08Story, 51, 0, 1, 0, 1, 0, 0, 0));
+
+        // Browser saves (overview/list) never keep stale dialogue checkpoints.
+        True(!TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep08Browser, ep08Frag18, 2, 2, 0, 0, 0, 0, 0, 0));
+
+        // EP01 Story ch=1 filters legacy leaked TipReading checkpoints (both HTR1 and script-name fallback).
+        var ep01Story = TimelineScope.Story(1);
+        var ep01Tip = TimelineIsolationPolicy.ResolveScope(
+            new TimelineSurfaceDescriptor(1, 1, -1, false,
+                TimelineIsolationPolicy.IsTipScriptName("onik_tips_01"), false));
+        True(TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep01Story, ep01Story, 0, 0, 0, 0, 0, 0, 0, 0));
+        True(!TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+            ep01Story, ep01Tip, 0, 0, 0, 0, 0, 0, 0, 0));
     }
 
     private static void WriteSingleBlockScript(string path, byte[] bytecode)

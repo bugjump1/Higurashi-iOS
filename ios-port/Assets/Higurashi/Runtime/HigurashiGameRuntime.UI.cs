@@ -1169,7 +1169,11 @@ namespace Higurashi.IOS.Runtime
                 _activeFragmentId = -1;
                 _pendingFragment50ContinuationAutoSave = false;
                 _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
-                _timeline.Clear();
+                _tipsLibraryReturnCheckpoint = null;
+                _tipsSuspendedTimeline = null;
+                _standaloneTipsTitleCheckpoint = null;
+                _bonusContentReturnCheckpoint = null;
+                ClearTimelineForBoundary();
                 ResetStoryChoiceState();
                 _runtime.JumpToSectionFromUi(runtimeSection);
                 HigurashiDiagnosticLog.Info("ChapterJump",
