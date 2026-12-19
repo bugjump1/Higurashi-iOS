@@ -381,6 +381,45 @@ namespace Higurashi.IOS.Playback
 
             return true;
         }
+
+        /// <summary>
+        /// Keeps only the latest contiguous suffix of persisted legacy HTL1
+        /// checkpoints that match the expected scope. Any intervening entry
+        /// from another fragment, main story, browser, or TIPS breaks
+        /// continuity and discards all earlier entries so separate readings of
+        /// the same fragment ID are never stitched back together across a known
+        /// boundary. Legacy saves without a persisted SessionId and with zero
+        /// intervening boundaries or progress-flag changes explicitly degrade
+        /// because the original session boundary cannot be reconstructed.
+        /// </summary>
+        public static List<T> FilterLatestContiguousScopeSuffix<T>(
+            IReadOnlyList<T> entries,
+            Func<T, bool> belongsToExpectedScope,
+            out int discardedCount)
+        {
+            var kept = new List<T>();
+            discardedCount = 0;
+            if (entries == null || entries.Count == 0 || belongsToExpectedScope == null)
+            {
+                return kept;
+            }
+
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                if (belongsToExpectedScope(entry))
+                {
+                    kept.Add(entry);
+                }
+                else
+                {
+                    discardedCount += kept.Count + 1;
+                    kept.Clear();
+                }
+            }
+
+            return kept;
+        }
     }
 }
 

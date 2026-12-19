@@ -32,6 +32,33 @@ namespace Higurashi.IOS.Buriko
         public int CallDepth => _callStack.Count + (_current == null ? 0 : 1);
         public int RemainingWaitMilliseconds => _remainingWaitMilliseconds;
 
+        /// <summary>
+        /// Returns an independent top-to-bottom snapshot of active script names
+        /// (current frame first, followed by callers from innermost to outermost)
+        /// without cloning VM memory or exposing internal runtime structures.
+        /// </summary>
+        public IReadOnlyList<string> GetScriptNamesTopToBottom()
+        {
+            if (_current == null)
+            {
+                return Array.Empty<string>();
+            }
+
+            if (_callStack.Count == 0)
+            {
+                return new[] { _current.Name ?? string.Empty };
+            }
+
+            var result = new string[1 + _callStack.Count];
+            result[0] = _current.Name ?? string.Empty;
+            var index = 1;
+            foreach (var caller in _callStack)
+            {
+                result[index++] = caller.Name ?? string.Empty;
+            }
+            return result;
+        }
+
         public void Start(string scriptName = "init")
         {
             DisposeFrames();

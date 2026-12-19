@@ -202,13 +202,10 @@ namespace Higurashi.IOS.Runtime
 
         private void OnApplicationFocus(bool hasFocus)
         {
+            _autoPlayback.SetApplicationFocus(hasFocus);
             if (hasFocus)
             {
                 ApplyLandscapeOrientation();
-            }
-            else
-            {
-                _autoPlayback.OnOverlayOrPauseSuspended();
             }
         }
 
@@ -350,6 +347,7 @@ namespace Higurashi.IOS.Runtime
 
         private void OnApplicationPause(bool paused)
         {
+            _autoPlayback.SetApplicationPaused(paused);
             if (paused)
             {
                 _autoPlayback.StopFastTraversal(_fastTraversal);
@@ -1175,18 +1173,8 @@ namespace Higurashi.IOS.Runtime
             if (_runtime.CallDepth > 1 &&
                 (_activeFragmentId > 0 || _runtime.Memory.GetLocalFlag("LFragmentLoop") > 0))
             {
-                var snapshot = _runtime.CaptureSnapshot();
-                var stackNames = new List<string>(1 + snapshot.CallersTopToBottom.Length)
-                {
-                    snapshot.Current.ScriptName
-                };
-                for (var i = 0; i < snapshot.CallersTopToBottom.Length; i++)
-                {
-                    stackNames.Add(snapshot.CallersTopToBottom[i].ScriptName);
-                }
-
                 var resolved = EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(
-                    stackNames);
+                    _runtime.GetScriptNamesTopToBottom());
                 if (resolved >= 0)
                 {
                     return resolved;
@@ -3275,7 +3263,7 @@ namespace Higurashi.IOS.Runtime
             {
                 var activeEpisode = HigurashiActiveChapter.Profile.EpisodeNumber;
                 var globalFlagName = TipsVisibilityPolicy.GlobalProgressFlagName(activeEpisode);
-                var skippedCrossScopeCount = 0;
+                var inspectedEntries = new List<KeyValuePair<RuntimeCheckpoint, bool>>();
                 using (var reader = new BinaryReader(input, System.Text.Encoding.UTF8, true))
                 {
                     if (reader.ReadInt32() != SaveTimelineMagic)
@@ -3312,20 +3300,25 @@ namespace Higurashi.IOS.Runtime
                             result.Clear();
                             return result;
                         }
-                        if (decision == PersistedTimelineEntryDecision.SkipCrossScope)
-                        {
-                            skippedCrossScopeCount++;
-                            continue;
-                        }
-                        result.Add(checkpoint);
+                        inspectedEntries.Add(new KeyValuePair<RuntimeCheckpoint, bool>(
+                            checkpoint,
+                            decision == PersistedTimelineEntryDecision.Keep));
                     }
                 }
-                if (skippedCrossScopeCount > 0)
+                var keptPairs = TimelineIsolationPolicy.FilterLatestContiguousScopeSuffix(
+                    inspectedEntries,
+                    pair => pair.Value,
+                    out var discardedCount);
+                for (var i = 0; i < keptPairs.Count; i++)
+                {
+                    result.Add(keptPairs[i].Key);
+                }
+                if (discardedCount > 0)
                 {
                     HigurashiDiagnosticLog.Info("Load",
-                        "Filtered " + skippedCrossScopeCount +
-                        " legacy cross-scope timeline checkpoint(s) for scope=" + expectedScope +
-                        " kept=" + result.Count);
+                        "Filtered " + discardedCount +
+                        " legacy cross-scope or pre-boundary timeline checkpoint(s) for scope=" +
+                        expectedScope + " kept=" + result.Count);
                 }
             }
             catch (Exception exception)

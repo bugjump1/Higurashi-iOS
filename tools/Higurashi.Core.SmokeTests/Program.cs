@@ -115,6 +115,9 @@ internal static class Program
             TimelineIsolationPolicyFiltersLegacyPersistedCheckpointsAcrossScopesAndSessions,
             AutoPlaybackControllerSuspendsDeadlineAcrossModalsSettingsHistoryAndPause,
             AutoPlaybackControllerEnforcesFastTraversalMutualExclusionAndRestoreReset,
+            BurikoRuntimeExposesTopToBottomScriptNamesForCallStackResolution,
+            AutoPlaybackControllerKeepsAutoAdvanceSuspendedAcrossFocusLossAndPause,
+            TimelineIsolationPolicyKeepsOnlyLatestContiguousScopeSuffixInLegacyHistory,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
 
@@ -3852,6 +3855,270 @@ internal static class Program
         True(!playback.AutoMode);
         True(!fast.IsActive);
         True(!playback.TryEvaluateAdvance(true, fast, 99, true, false, 200.0, 3.0, 0.7));
+    }
+
+    private static void BurikoRuntimeExposesTopToBottomScriptNamesForCallStackResolution()
+    {
+        BurikoOperationCatalog.ConfigureForEpisode(1);
+        // Helper script blocks on Wait(100) so we can inspect the live call stack.
+        var helper = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 10, () => WriteIntValue(writer, 100));
+            writer.Write((short)0);
+        });
+        var kakera18 = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 6, () => WriteStringValue(writer, "helper_fx"));
+            writer.Write((short)0);
+        });
+        var kakera50Part2 = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 10, () => WriteIntValue(writer, 100));
+            writer.Write((short)0);
+        });
+        var kakera50 = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 6, () => WriteStringValue(writer, "_kakera50_02"));
+            writer.Write((short)0);
+        });
+        var mats008 = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 6, () => WriteStringValue(writer, "helper_fx"));
+            writer.Write((short)0);
+        });
+        var tipScript = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 6, () => WriteStringValue(writer, "helper_fx"));
+            writer.Write((short)0);
+        });
+        var flow = BuildBytecode(writer =>
+        {
+            WriteOperation(writer, 10, () => WriteIntValue(writer, 100));
+            writer.Write((short)0);
+        });
+
+        var repo = new DictionaryScriptRepository(
+            ("flow", WrapScript(flow)),
+            ("_kakera18", WrapScript(kakera18)),
+            ("_kakera50", WrapScript(kakera50)),
+            ("_kakera50_02", WrapScript(kakera50Part2)),
+            ("_mats_008", WrapScript(mats008)),
+            ("onik_tips_01", WrapScript(tipScript)),
+            ("helper_fx", WrapScript(helper)));
+        var runtime = new BurikoRuntime(repo, new CapturingHost());
+
+        // 1. Before Start(): empty stack.
+        Equal(0, runtime.GetScriptNamesTopToBottom().Count);
+
+        // 2. Single-frame stack: ["flow"].
+        runtime.Start("flow");
+        var single = runtime.GetScriptNamesTopToBottom();
+        Equal(1, single.Count);
+        Equal("flow", single[0]);
+
+        // 3. Multi-frame helper inside fragment: ["helper_fx", "_kakera18", "flow"] -> fragment 18.
+        runtime.CallScriptFromUi("_kakera18");
+        Equal(BurikoBlockReason.WaitForTime, runtime.RunUntilBlocked());
+        var fragHelperStack = runtime.GetScriptNamesTopToBottom();
+        Equal(3, fragHelperStack.Count);
+        Equal("helper_fx", fragHelperStack[0]);
+        Equal("_kakera18", fragHelperStack[1]);
+        Equal("flow", fragHelperStack[2]);
+        Equal(18, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(fragHelperStack));
+
+        // 4. _kakera50 -> _kakera50_02 continuation stack -> fragment 50.
+        runtime.Start("flow");
+        runtime.CallScriptFromUi("_kakera50");
+        Equal(BurikoBlockReason.WaitForTime, runtime.RunUntilBlocked());
+        var frag50Stack = runtime.GetScriptNamesTopToBottom();
+        Equal(3, frag50Stack.Count);
+        Equal("_kakera50_02", frag50Stack[0]);
+        Equal("_kakera50", frag50Stack[1]);
+        Equal("flow", frag50Stack[2]);
+        Equal(50, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(frag50Stack));
+
+        // 5. Story script calling helper must NOT be misclassified as a fragment.
+        runtime.Start("flow");
+        runtime.CallScriptFromUi("_mats_008");
+        Equal(BurikoBlockReason.WaitForTime, runtime.RunUntilBlocked());
+        var storyHelperStack = runtime.GetScriptNamesTopToBottom();
+        Equal(-1, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(storyHelperStack));
+        True(!TimelineIsolationPolicy.HasTipScriptInCallStack(storyHelperStack));
+
+        // 6. TIPS script calling helper must be identified as TIPS and NOT as a fragment.
+        runtime.Start("flow");
+        runtime.CallScriptFromUi("onik_tips_01");
+        Equal(BurikoBlockReason.WaitForTime, runtime.RunUntilBlocked());
+        var tipHelperStack = runtime.GetScriptNamesTopToBottom();
+        Equal(-1, EpisodeEightFragmentContinuationPolicy.TryResolveFragmentIdFromCallStack(tipHelperStack));
+        True(TimelineIsolationPolicy.HasTipScriptInCallStack(tipHelperStack));
+    }
+
+    private static void AutoPlaybackControllerKeepsAutoAdvanceSuspendedAcrossFocusLossAndPause()
+    {
+        var fast = new FastTraversalController(10f);
+        var playback = new AutoPlaybackController();
+        True(playback.ToggleAutoMode(fast));
+
+        // Initial schedule at t=10.0 (deadline would be 13.0).
+        True(!playback.TryEvaluateAdvance(true, fast, 55, true, false, 10.0, 3.0, 0.7));
+
+        // 1. Focus lost only: continuous Update frames for 30s must NEVER re-arm or advance.
+        playback.SetApplicationFocus(false);
+        True(playback.IsApplicationFocusLost);
+        True(playback.IsApplicationSuspended);
+        for (var t = 11.0; t <= 41.0; t += 1.0)
+        {
+            True(!playback.TryEvaluateAdvance(true, fast, 55, true, false, t, 3.0, 0.7));
+        }
+        // Regaining focus at t=42.0 starts a fresh 3.0s wait; first frame must NOT advance.
+        playback.SetApplicationFocus(true);
+        True(!playback.IsApplicationSuspended);
+        True(!playback.TryEvaluateAdvance(true, fast, 55, true, false, 42.0, 3.0, 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 55, true, false, 44.9, 3.0, 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 55, true, false, 45.0, 3.0, 0.7));
+
+        // 2. Paused + extra Update frame while paused, then resume at t=100.0 -> first frame must NOT advance.
+        True(!playback.TryEvaluateAdvance(true, fast, 56, true, false, 50.0, 3.0, 0.7));
+        playback.SetApplicationPaused(true);
+        True(playback.IsApplicationPaused);
+        True(!playback.TryEvaluateAdvance(true, fast, 56, true, false, 52.0, 3.0, 0.7));
+        playback.SetApplicationPaused(false);
+        True(!playback.IsApplicationSuspended);
+        True(!playback.TryEvaluateAdvance(true, fast, 56, true, false, 100.0, 3.0, 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 56, true, false, 102.9, 3.0, 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 56, true, false, 103.0, 3.0, 0.7));
+
+        // 3. Ordering A: focus lost + paused -> regain focus FIRST, then unpause SECOND.
+        True(!playback.TryEvaluateAdvance(true, fast, 57, true, false, 110.0, 3.0, 0.7));
+        playback.SetApplicationFocus(false);
+        playback.SetApplicationPaused(true);
+        playback.SetApplicationFocus(true);
+        True(playback.IsApplicationSuspended);
+        True(!playback.TryEvaluateAdvance(true, fast, 57, true, false, 120.0, 3.0, 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 57, true, false, 130.0, 3.0, 0.7));
+        playback.SetApplicationPaused(false);
+        True(!playback.IsApplicationSuspended);
+        True(!playback.TryEvaluateAdvance(true, fast, 57, true, false, 131.0, 3.0, 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 57, true, false, 133.9, 3.0, 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 57, true, false, 134.0, 3.0, 0.7));
+
+        // 4. Ordering B: paused + focus lost -> unpause FIRST, then regain focus SECOND.
+        True(!playback.TryEvaluateAdvance(true, fast, 58, true, false, 140.0, 3.0, 0.7));
+        playback.SetApplicationPaused(true);
+        playback.SetApplicationFocus(false);
+        playback.SetApplicationPaused(false);
+        True(playback.IsApplicationSuspended);
+        True(!playback.TryEvaluateAdvance(true, fast, 58, true, false, 150.0, 3.0, 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 58, true, false, 160.0, 3.0, 0.7));
+        playback.SetApplicationFocus(true);
+        True(!playback.IsApplicationSuspended);
+        True(!playback.TryEvaluateAdvance(true, fast, 58, true, false, 161.0, 3.0, 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 58, true, false, 163.9, 3.0, 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 58, true, false, 164.0, 3.0, 0.7));
+
+        // 5. HUD fast-forward mutual exclusion remains intact after lifecycle transitions.
+        True(playback.ToggleHudFastForward(fast));
+        True(!playback.AutoMode);
+        True(fast.IsActive);
+        True(!playback.ToggleHudFastForward(fast));
+        True(!playback.AutoMode);
+        True(!fast.IsActive);
+    }
+
+    private static void TimelineIsolationPolicyKeepsOnlyLatestContiguousScopeSuffixInLegacyHistory()
+    {
+        var frag18 = TimelineScope.Fragment(7, 18, 0);
+        var frag23 = TimelineScope.Fragment(7, 23, 0);
+        var frag50 = TimelineScope.Fragment(7, 50, 0);
+        var story7 = TimelineScope.Story(7);
+
+        // 1. Same fragment -> another fragment -> same fragment: never stitch across frag23!
+        var acrossFragment = new[]
+        {
+            (Id: "f18-old-1", Scope: frag18, Read: 3, F51: 0, Notice: 0, Miss: 0),
+            (Id: "f18-old-2", Scope: frag18, Read: 3, F51: 0, Notice: 0, Miss: 0),
+            (Id: "f23-mid",   Scope: frag23, Read: 3, F51: 0, Notice: 0, Miss: 0),
+            (Id: "f18-new-1", Scope: frag18, Read: 3, F51: 0, Notice: 0, Miss: 0),
+            (Id: "f18-new-2", Scope: frag18, Read: 3, F51: 0, Notice: 0, Miss: 0)
+        };
+        var kept1 = TimelineIsolationPolicy.FilterLatestContiguousScopeSuffix(
+            acrossFragment,
+            e => TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+                frag18, e.Scope, 3, e.Read, 0, e.F51, 0, e.Notice, 0, e.Miss),
+            out var discarded1);
+        Equal(2, kept1.Count);
+        Equal(3, discarded1);
+        Equal("f18-new-1", kept1[0].Id);
+        Equal("f18-new-2", kept1[1].Id);
+
+        // 2. Same fragment -> main story -> same fragment: never stitch across _mats_008!
+        var acrossStory = new[]
+        {
+            (Id: "f18-old",   Scope: frag18, Read: 3, F51: 0, Notice: 0, Miss: 0),
+            (Id: "mats008",   Scope: story7, Read: 0, F51: 0, Notice: 0, Miss: 0),
+            (Id: "f18-new",   Scope: frag18, Read: 3, F51: 0, Notice: 0, Miss: 0)
+        };
+        var kept2 = TimelineIsolationPolicy.FilterLatestContiguousScopeSuffix(
+            acrossStory,
+            e => TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+                frag18, e.Scope, 3, e.Read, 0, e.F51, 0, e.Notice, 0, e.Miss),
+            out var discarded2);
+        Equal(1, kept2.Count);
+        Equal(2, discarded2);
+        Equal("f18-new", kept2[0].Id);
+
+        // 3. Valid contiguous _kakera50 -> _kakera50_02 after progress change: keeps only new session suffix.
+        var frag50Continuation = new[]
+        {
+            (Id: "f50-old",     Scope: frag50, Read: 20, F51: 0, Notice: 0, Miss: 0),
+            (Id: "f50-new-1",   Scope: frag50, Read: 51, F51: 1, Notice: 1, Miss: 0),
+            (Id: "f50_02-new",  Scope: frag50, Read: 51, F51: 1, Notice: 1, Miss: 0)
+        };
+        var kept3 = TimelineIsolationPolicy.FilterLatestContiguousScopeSuffix(
+            frag50Continuation,
+            e => TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+                frag50, e.Scope, 51, e.Read, 1, e.F51, 1, e.Notice, 0, e.Miss),
+            out var discarded3);
+        Equal(2, kept3.Count);
+        Equal(1, discarded3);
+        Equal("f50-new-1", kept3[0].Id);
+        Equal("f50_02-new", kept3[1].Id);
+
+        // 4. Trailing cross-scope entry leaves empty suffix (load will push current checkpoint as new floor).
+        var trailingCross = new[]
+        {
+            (Id: "f18-old", Scope: frag18, Read: 3, F51: 0, Notice: 0, Miss: 0),
+            (Id: "f23-end", Scope: frag23, Read: 3, F51: 0, Notice: 0, Miss: 0)
+        };
+        var kept4 = TimelineIsolationPolicy.FilterLatestContiguousScopeSuffix(
+            trailingCross,
+            e => TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+                frag18, e.Scope, 3, e.Read, 0, e.F51, 0, e.Notice, 0, e.Miss),
+            out var discarded4);
+        Equal(0, kept4.Count);
+        Equal(2, discarded4);
+
+        // 5. Valid contiguous same-fragment checkpoints all preserved.
+        var contiguous = new[]
+        {
+            (Id: "f18-1", Scope: frag18, Read: 2, F51: 0, Notice: 0, Miss: 0),
+            (Id: "f18-2", Scope: frag18, Read: 2, F51: 0, Notice: 0, Miss: 0),
+            (Id: "f18-3", Scope: frag18, Read: 2, F51: 0, Notice: 0, Miss: 0)
+        };
+        var kept5 = TimelineIsolationPolicy.FilterLatestContiguousScopeSuffix(
+            contiguous,
+            e => TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
+                frag18, e.Scope, 2, e.Read, 0, e.F51, 0, e.Notice, 0, e.Miss),
+            out var discarded5);
+        Equal(3, kept5.Count);
+        Equal(0, discarded5);
+
+        // 6. Live runtime sessionId isolation remains strict for same fragmentId & identical flags.
+        var liveSess1 = TimelineScope.Fragment(7, 18, sessionId: 1);
+        var liveSess2 = TimelineScope.Fragment(7, 18, sessionId: 2);
+        True(!TimelineIsolationPolicy.CanRewindTo(liveSess2, liveSess1));
+        True(TimelineIsolationPolicy.CanRewindTo(liveSess2, liveSess2));
     }
 
     private static void WriteSingleBlockScript(string path, byte[] bytecode)

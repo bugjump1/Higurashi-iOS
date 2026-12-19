@@ -89,6 +89,8 @@ namespace Higurashi.IOS.Playback
     {
         private readonly AutoAdvanceScheduler _scheduler;
         private bool _autoMode;
+        private bool _applicationPaused;
+        private bool _applicationFocusLost;
 
         public AutoPlaybackController(AutoAdvanceScheduler scheduler = null)
         {
@@ -97,6 +99,9 @@ namespace Higurashi.IOS.Playback
 
         public bool AutoMode => _autoMode;
         public AutoAdvanceScheduler Scheduler => _scheduler;
+        public bool IsApplicationPaused => _applicationPaused;
+        public bool IsApplicationFocusLost => _applicationFocusLost;
+        public bool IsApplicationSuspended => _applicationPaused || _applicationFocusLost;
 
         public bool ToggleAutoMode(FastTraversalController fastTraversal)
         {
@@ -158,6 +163,32 @@ namespace Higurashi.IOS.Playback
             _scheduler.Reset();
         }
 
+        public void SetApplicationPaused(bool paused)
+        {
+            _applicationPaused = paused;
+            if (IsApplicationSuspended)
+            {
+                _scheduler.Suspend();
+            }
+            else
+            {
+                _scheduler.Reset();
+            }
+        }
+
+        public void SetApplicationFocus(bool hasFocus)
+        {
+            _applicationFocusLost = !hasFocus;
+            if (IsApplicationSuspended)
+            {
+                _scheduler.Suspend();
+            }
+            else
+            {
+                _scheduler.Reset();
+            }
+        }
+
         public void OnOverlayOrPauseSuspended()
         {
             _scheduler.Suspend();
@@ -182,7 +213,7 @@ namespace Higurashi.IOS.Playback
             double readingDelay,
             double postVoiceDelay)
         {
-            if (!_autoMode || !canAutoAdvance ||
+            if (!_autoMode || !canAutoAdvance || IsApplicationSuspended ||
                 (fastTraversal != null && fastTraversal.IsActive))
             {
                 _scheduler.Suspend();
