@@ -38,7 +38,7 @@ namespace Higurashi.IOS.Runtime
         // always have one unambiguous latest save to use.
         private const int LatestSaveSlot = 1;
         private readonly FastTraversalController _fastTraversal = new FastTraversalController(10f);
-        private readonly AutoAdvanceScheduler _autoAdvanceScheduler = new AutoAdvanceScheduler();
+        private readonly AutoPlaybackController _autoPlayback = new AutoPlaybackController();
         private readonly DataPackImportService _dataPack = new DataPackImportService();
         private readonly CheckpointTimeline<RuntimeCheckpoint> _timeline =
             new CheckpointTimeline<RuntimeCheckpoint>(200, preserveFirst: true);
@@ -59,7 +59,7 @@ namespace Higurashi.IOS.Runtime
         private bool _helpVisible;
         private bool _systemMenuVisible;
         private bool _saveLoadVisible;
-        private bool _autoMode;
+        private bool _autoMode => _autoPlayback.AutoMode;
         private bool _showHelpWhenGameplayStarts;
         private float _episodeEightCreditsAutoAdvanceAt = -1f;
         private bool _initializationAttempted;
@@ -206,6 +206,10 @@ namespace Higurashi.IOS.Runtime
             {
                 ApplyLandscapeOrientation();
             }
+            else
+            {
+                _autoPlayback.OnOverlayOrPauseSuspended();
+            }
         }
 
         private static void ApplyLandscapeOrientation()
@@ -293,8 +297,7 @@ namespace Higurashi.IOS.Runtime
             _touchInput.FastTraversalActive = _fastTraversal.IsActive;
             if (_host != null && _host.MovieVisible && _fastTraversal.IsActive)
             {
-                _fastTraversal.Stop();
-                _autoMode = false;
+                _autoPlayback.StopAll(_fastTraversal);
                 _touchInput.FastTraversalActive = false;
             }
             UpdateHistoryTouchScroll();
@@ -308,22 +311,27 @@ namespace Higurashi.IOS.Runtime
                 _showHelpWhenGameplayStarts = false;
                 _helpVisible = true;
             }
-            if (_autoMode && _runtime != null && _host != null && !IsModalVisible &&
+            var canAutoAdvance = _runtime != null && _host != null &&
+                !IsModalVisible &&
                 !_host.TitleVisible && !_host.CreditsVisible && !_host.ChoiceVisible &&
-                !_host.HistoryVisible && _runtime.BlockReason == BurikoBlockReason.WaitForInput)
+                !_host.HistoryVisible && !_host.MovieVisible &&
+                !_host.ChapterPreviewVisible &&
+                !_host.FragmentChapterVisible && !_host.FragmentListVisible &&
+                !_host.TipsChapterVisible && !_host.TipsListVisible &&
+                _runtime.BlockReason == BurikoBlockReason.WaitForInput;
+            var normalizedAutoSpeed = Mathf.Clamp01(_settings.autoSpeed / 100f);
+            var readingDelay = Mathf.Lerp(6f, 1.2f, normalizedAutoSpeed);
+            if (_autoPlayback.TryEvaluateAdvance(
+                    canAutoAdvance,
+                    _fastTraversal,
+                    _host == null ? 0 : _host.DialogueSerial,
+                    _host != null && _host.IsDialogueRevealComplete,
+                    _host != null && _host.IsVoicePlaying,
+                    Time.unscaledTime,
+                    readingDelay,
+                    0.7f))
             {
-                var normalized = Mathf.Clamp01(_settings.autoSpeed / 100f);
-                var readingDelay = Mathf.Lerp(6f, 1.2f, normalized);
-                if (_autoAdvanceScheduler.ShouldAdvance(
-                        _host.DialogueSerial,
-                        _host.IsDialogueRevealComplete,
-                        _host.IsVoicePlaying,
-                        Time.unscaledTime,
-                        readingDelay,
-                        0.7f))
-                {
-                    StepForward();
-                }
+                StepForward();
             }
 
             UpdateChapterJumpUnlockProgress();
@@ -344,7 +352,7 @@ namespace Higurashi.IOS.Runtime
         {
             if (paused)
             {
-                _fastTraversal.Stop();
+                _autoPlayback.StopFastTraversal(_fastTraversal);
                 MaybeAutoSave(true);
                 SaveSettings();
                 SaveOpeningPreference();
@@ -388,6 +396,7 @@ namespace Higurashi.IOS.Runtime
                 _host.Initialize(installRoot, _settings);
                 _host.MovieFinished += HandleMovieFinished;
                 _runtime = new BurikoRuntime(repository, _host);
+                _autoPlayback.StopAll(_fastTraversal);
                 _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
                 _runtime.Start("init");
                 var openingPreference = PlayerPrefs.GetInt(OpeningPreferenceKey, 0);
@@ -452,18 +461,16 @@ namespace Higurashi.IOS.Runtime
             {
                 if (action == NovelInputAction.Advance)
                 {
-                    _autoMode = false;
+                    _autoPlayback.DisableAutoMode();
                     StepForward();
                 }
                 else if (action == NovelInputAction.StartFastForward)
                 {
-                    _autoMode = false;
-                    _autoAdvanceScheduler.Reset();
-                    _fastTraversal.StartForward();
+                    _autoPlayback.StartFastForward(_fastTraversal);
                 }
                 else if (action == NovelInputAction.StopFastTraversal)
                 {
-                    _fastTraversal.Stop();
+                    _autoPlayback.StopFastTraversal(_fastTraversal);
                 }
                 return;
             }
@@ -479,28 +486,24 @@ namespace Higurashi.IOS.Runtime
             switch (action)
             {
                 case NovelInputAction.StartFastForward:
-                    _autoMode = false;
-                    _autoAdvanceScheduler.Reset();
+                    _autoPlayback.StartFastForward(_fastTraversal);
                     _host.StopVoices();
                     _host.HistoryVisible = false;
-                    _fastTraversal.StartForward();
                     break;
                 case NovelInputAction.StartFastRewind:
-                    _autoMode = false;
-                    _autoAdvanceScheduler.Reset();
+                    _autoPlayback.StartFastRewind(_fastTraversal);
                     _host.StopVoices();
                     _host.HistoryVisible = false;
-                    _fastTraversal.StartRewind();
                     break;
                 case NovelInputAction.StopFastTraversal:
-                    _fastTraversal.Stop();
+                    _autoPlayback.StopFastTraversal(_fastTraversal);
                     if (_runtime.BlockReason == BurikoBlockReason.WaitForInput)
                     {
                         _host.ReplayRestoredVoice(_runtime.Memory);
                     }
                     break;
                 case NovelInputAction.Advance:
-                    _autoMode = false;
+                    _autoPlayback.DisableAutoMode();
                     if (_host.HistoryVisible)
                     {
                         _host.HistoryVisible = false;
@@ -519,7 +522,7 @@ namespace Higurashi.IOS.Runtime
                     }
                     break;
                 case NovelInputAction.PreviousTextBox:
-                    _fastTraversal.Stop();
+                    _autoPlayback.StopAll(_fastTraversal);
                     StepBackwardToPreviousTextBox();
                     break;
                 case NovelInputAction.OpenHistory:
@@ -527,13 +530,12 @@ namespace Higurashi.IOS.Runtime
                     {
                         return;
                     }
-                    _fastTraversal.Stop();
-                    _autoMode = false;
+                    _autoPlayback.StopAll(_fastTraversal);
                     _host.HistoryVisible = true;
                     _historyAutoScrollPending = true;
                     break;
                 case NovelInputAction.ToggleTextWindow:
-                    _fastTraversal.Stop();
+                    _autoPlayback.StopFastTraversal(_fastTraversal);
                     _host.ToggleWindow();
                     break;
             }
@@ -627,15 +629,13 @@ namespace Higurashi.IOS.Runtime
                 _host.FragmentChapterVisible || _host.FragmentListVisible ||
                 _host.TipsChapterVisible || _host.TipsListVisible)
             {
-                _fastTraversal.Stop();
-                _autoMode = false;
+                _autoPlayback.StopAll(_fastTraversal);
                 return false;
             }
 
             if (_host.MovieVisible)
             {
-                _fastTraversal.Stop();
-                _autoMode = false;
+                _autoPlayback.StopAll(_fastTraversal);
                 return false;
             }
 
@@ -707,8 +707,7 @@ namespace Higurashi.IOS.Runtime
             if (_host == null || IsModalVisible || _host.HistoryVisible ||
                 _host.TitleVisible || _host.CreditsVisible || _host.MovieVisible)
             {
-                _fastTraversal.Stop();
-                _autoMode = false;
+                _autoPlayback.StopAll(_fastTraversal);
                 return false;
             }
 
@@ -717,6 +716,7 @@ namespace Higurashi.IOS.Runtime
                 return false;
             }
 
+            _autoPlayback.DisableAutoMode();
             _host.StopVoices();
             RestoreCheckpoint(checkpoint);
             _badEndingState.OnRewindRestored(
@@ -934,8 +934,7 @@ namespace Higurashi.IOS.Runtime
                 return false;
             }
 
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = true;
             ClearTimelineForBoundary();
@@ -972,8 +971,7 @@ namespace Higurashi.IOS.Runtime
                 return false;
             }
 
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = true;
             ClearTimelineForBoundary();
@@ -1027,8 +1025,7 @@ namespace Higurashi.IOS.Runtime
                 return false;
             }
 
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             _host.StopAllAudio();
             _host.ClearChapterPreviewAuthorization();
             _runtime.JumpToScriptSectionFromUi("flow", "Title");
@@ -1085,8 +1082,7 @@ namespace Higurashi.IOS.Runtime
 
         private void RestoreTipsLibraryReturnState()
         {
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             var returnCheckpoint = _tipsLibraryReturnCheckpoint;
             var suspendedTimeline = _tipsSuspendedTimeline;
             _tipsLibraryReturnCheckpoint = null;
@@ -1270,6 +1266,7 @@ namespace Higurashi.IOS.Runtime
                 }
             }
             _capturedDialogueSerial = _host.DialogueSerial;
+            _autoPlayback.OnStateRestored(keepAutoMode: true);
             _timelineChapterNumber = checkpoint.ChapterNumber;
             if (checkpoint.Scope.Kind != TimelineScopeKind.None)
             {
@@ -1428,8 +1425,7 @@ namespace Higurashi.IOS.Runtime
 
             HigurashiDiagnosticLog.Info("BadEnding",
                 "Return dialog shown " + RuntimeLocation());
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             _host.StopAllAudio();
             CloseAllModals();
             SuppressInput();
@@ -1445,8 +1441,7 @@ namespace Higurashi.IOS.Runtime
             }
 
             _host.StopAllAudio();
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             _timeline.Clear();
             RestoreCheckpoint(_storyChoiceCheckpoint);
             _timeline.Push(_storyChoiceCheckpoint);
@@ -1457,6 +1452,7 @@ namespace Higurashi.IOS.Runtime
 
         private void AcceptBadEndingAndReturnToTitle()
         {
+            _autoPlayback.StopAll(_fastTraversal);
             _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
             ResetStoryChoiceState();
             CloseAllModals();
@@ -2202,8 +2198,7 @@ namespace Higurashi.IOS.Runtime
                 _host.PrepareForChapterJump();
                 _bonusContentReturnCheckpoint = returnCheckpoint;
                 _bonusContentReturnCallDepth = _runtime.CallDepth;
-                _fastTraversal.Stop();
-                _autoMode = false;
+                _autoPlayback.StopAll(_fastTraversal);
                 _activeFragmentId = -1;
                 _pendingFragment50ContinuationAutoSave = false;
                 _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
@@ -2243,8 +2238,7 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = false;
             _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
@@ -2268,8 +2262,7 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             _activeFragmentId = -1;
             ClearTimelineForBoundary();
             _runtime.ResumeInput();
@@ -2295,8 +2288,7 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             _activeFragmentId = -1;
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
@@ -2345,8 +2337,7 @@ namespace Higurashi.IOS.Runtime
             _timelineScope = TimelineScope.Fragment(
                 _timelineChapterNumber, selectedFragmentId, _fragmentSessionId);
 
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             // Clear the fragment browser BGM and any lingering SE/voice channels
             // so the selected fragment script starts with a clean audio slate.
             _host.StopAllAudio();
@@ -2417,7 +2408,7 @@ namespace Higurashi.IOS.Runtime
 
             _standaloneTipsTitleCheckpoint = titleCheckpoint;
             CloseAllModals();
-            _fastTraversal.Stop();
+            _autoPlayback.StopAll(_fastTraversal);
             SuppressInput();
             HigurashiDiagnosticLog.Info("TIPS",
                 "Opened standalone library; unlockedChapter=" + unlockedChapter);
@@ -2493,8 +2484,7 @@ namespace Higurashi.IOS.Runtime
             _timelineChapterNumber = Math.Max(0, _runtime.Memory.GetLocalFlag("ChapterNumber"));
             _timelineScope = TimelineScope.Tip(_timelineChapterNumber, _tipSessionId);
 
-            _fastTraversal.Stop();
-            _autoMode = false;
+            _autoPlayback.StopAll(_fastTraversal);
             _host.StopVoices();
             _runtime.CallScriptFromUi(scriptName);
             HigurashiDiagnosticLog.Info("TIPS",
@@ -2608,10 +2598,7 @@ namespace Higurashi.IOS.Runtime
 
         private void ToggleAutoMode()
         {
-            _autoMode = !_autoMode;
-            _fastTraversal.Stop();
-            _autoAdvanceScheduler.Reset();
-            if (_autoMode)
+            if (_autoPlayback.ToggleAutoMode(_fastTraversal))
             {
                 ShowToast("自动播放：开");
             }
@@ -2862,7 +2849,7 @@ namespace Higurashi.IOS.Runtime
                     RepairLatestSaveAfterRecovery(path, recoveredInfo.Summary);
                 }
                 RefreshUnlockProgressFromSaves();
-                _fastTraversal.Stop();
+                _autoPlayback.StopFastTraversal(_fastTraversal);
                 _showHelpWhenGameplayStarts = false;
                 CloseAllModals();
                 _suppressInputUntilFrame = Time.frameCount + 2;
@@ -3697,9 +3684,8 @@ namespace Higurashi.IOS.Runtime
                 MaybeAutoSave(true);
             }
             _host.StopAllAudio();
-            _autoMode = false;
             _showHelpWhenGameplayStarts = false;
-            _fastTraversal.Stop();
+            _autoPlayback.StopAll(_fastTraversal);
             _activeFragmentId = -1;
             _pendingFragment50ContinuationAutoSave = false;
             _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();

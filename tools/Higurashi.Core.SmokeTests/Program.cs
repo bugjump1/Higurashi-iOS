@@ -113,6 +113,8 @@ internal static class Program
             EpisodeEightFragmentCallStackResolutionCoversDirectContinuationHelperAndMiss,
             TimelineIsolationPolicySeparatesFragmentsRepeatsMainStoryAndTips,
             TimelineIsolationPolicyFiltersLegacyPersistedCheckpointsAcrossScopesAndSessions,
+            AutoPlaybackControllerSuspendsDeadlineAcrossModalsSettingsHistoryAndPause,
+            AutoPlaybackControllerEnforcesFastTraversalMutualExclusionAndRestoreReset,
             TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
         };
 
@@ -3745,6 +3747,111 @@ internal static class Program
             ep01Story, ep01Story, 0, 0, 0, 0, 0, 0, 0, 0));
         True(!TimelineIsolationPolicy.ShouldKeepPersistedCheckpoint(
             ep01Story, ep01Tip, 0, 0, 0, 0, 0, 0, 0, 0));
+    }
+
+    private static void AutoPlaybackControllerSuspendsDeadlineAcrossModalsSettingsHistoryAndPause()
+    {
+        var fast = new FastTraversalController(10f);
+        var playback = new AutoPlaybackController();
+        True(playback.ToggleAutoMode(fast));
+
+        // 1. Reveal not yet complete -> never schedules deadline.
+        True(!playback.TryEvaluateAdvance(true, fast, 42, revealComplete: false, voicePlaying: false, now: 1.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+        // Reveal finishes at t=2.0 -> schedules deadline at t=5.0, returns false on scheduling frame.
+        True(!playback.TryEvaluateAdvance(true, fast, 42, revealComplete: true, voicePlaying: false, now: 2.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 42, revealComplete: true, voicePlaying: false, now: 3.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+
+        // 2. Open menu at t=3.0 and stay for 10 seconds -> must NOT immediately advance on close at t=13.0!
+        playback.OnOverlayOrPauseSuspended();
+        True(!playback.TryEvaluateAdvance(false, fast, 42, revealComplete: true, voicePlaying: false, now: 8.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+        True(playback.AutoMode);
+        // Close menu at t=13.0 with same DialogueSerial=42 -> starts fresh 3.0s wait (deadline=16.0).
+        True(!playback.TryEvaluateAdvance(true, fast, 42, revealComplete: true, voicePlaying: false, now: 13.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 42, revealComplete: true, voicePlaying: false, now: 15.9, readingDelay: 3.0, postVoiceDelay: 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 42, revealComplete: true, voicePlaying: false, now: 16.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+        // Same frame / immediate retry must not double-advance.
+        True(!playback.TryEvaluateAdvance(true, fast, 42, revealComplete: true, voicePlaying: false, now: 16.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+
+        // 3. Changing autoSpeed in settings modal (readingDelay 3.0s -> 5.0s) applies fresh 5.0s delay on resume.
+        True(!playback.TryEvaluateAdvance(true, fast, 43, revealComplete: true, voicePlaying: false, now: 20.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(false, fast, 43, revealComplete: true, voicePlaying: false, now: 21.0, readingDelay: 5.0, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 43, revealComplete: true, voicePlaying: false, now: 25.0, readingDelay: 5.0, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 43, revealComplete: true, voicePlaying: false, now: 29.9, readingDelay: 5.0, postVoiceDelay: 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 43, revealComplete: true, voicePlaying: false, now: 30.0, readingDelay: 5.0, postVoiceDelay: 0.7));
+
+        // 4. Menu opened while voice is playing:
+        // 4a) Voice finishes while in menu -> returning starts a fresh readingDelay wait.
+        True(!playback.TryEvaluateAdvance(true, fast, 44, revealComplete: true, voicePlaying: true, now: 40.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(false, fast, 44, revealComplete: true, voicePlaying: false, now: 45.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 44, revealComplete: true, voicePlaying: false, now: 50.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 44, revealComplete: true, voicePlaying: false, now: 52.9, readingDelay: 3.0, postVoiceDelay: 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 44, revealComplete: true, voicePlaying: false, now: 53.0, readingDelay: 3.0, postVoiceDelay: 0.7));
+
+        // 4b) Voice still playing when returning from menu -> still waits for voice end + postVoiceDelay.
+        True(!playback.TryEvaluateAdvance(true, fast, 45, revealComplete: true, voicePlaying: true, now: 60.0, readingDelay: 1.5, postVoiceDelay: 0.7));
+        playback.OnOverlayOrPauseSuspended();
+        True(!playback.TryEvaluateAdvance(true, fast, 45, revealComplete: true, voicePlaying: true, now: 61.0, readingDelay: 1.5, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 45, revealComplete: true, voicePlaying: true, now: 64.0, readingDelay: 1.5, postVoiceDelay: 0.7));
+        // Voice stops at t=64.2 -> postVoiceDelay 0.7s keeps waiting until 64.9.
+        True(!playback.TryEvaluateAdvance(true, fast, 45, revealComplete: true, voicePlaying: false, now: 64.2, readingDelay: 1.5, postVoiceDelay: 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 45, revealComplete: true, voicePlaying: false, now: 64.8, readingDelay: 1.5, postVoiceDelay: 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 45, revealComplete: true, voicePlaying: false, now: 64.9, readingDelay: 1.5, postVoiceDelay: 0.7));
+    }
+
+    private static void AutoPlaybackControllerEnforcesFastTraversalMutualExclusionAndRestoreReset()
+    {
+        var fast = new FastTraversalController(10f);
+        var playback = new AutoPlaybackController();
+
+        // 1. HUD fast-forward turns off auto mode; stopping HUD fast-forward does NOT re-enable auto mode.
+        True(playback.ToggleAutoMode(fast));
+        True(playback.AutoMode);
+        True(playback.ToggleHudFastForward(fast));
+        True(!playback.AutoMode);
+        True(fast.IsActive);
+        True(!playback.TryEvaluateAdvance(true, fast, 10, true, false, 10.0, 2.0, 0.7));
+        True(!playback.ToggleHudFastForward(fast));
+        True(!fast.IsActive);
+        True(!playback.AutoMode);
+
+        // 2. Three-finger fast-forward / fast-rewind disable auto mode and clear timer.
+        True(playback.ToggleAutoMode(fast));
+        playback.StartFastForward(fast);
+        True(!playback.AutoMode);
+        True(fast.Mode == FastTraversalMode.Forward);
+        playback.StopFastTraversal(fast);
+        True(!fast.IsActive);
+        True(!playback.AutoMode);
+
+        True(playback.ToggleAutoMode(fast));
+        playback.StartFastRewind(fast);
+        True(!playback.AutoMode);
+        True(fast.Mode == FastTraversalMode.Rewind);
+        playback.StopFastTraversal(fast);
+        True(!fast.IsActive);
+        True(!playback.AutoMode);
+
+        // 3. Loading a save with the SAME DialogueSerial clears the stale deadline.
+        True(playback.ToggleAutoMode(fast));
+        True(!playback.TryEvaluateAdvance(true, fast, 77, true, false, 100.0, 3.0, 0.7));
+        // Simulate successful load at t=110.0 (past old deadline 103.0) with same DialogueSerial=77.
+        playback.StopFastTraversal(fast);
+        True(playback.AutoMode);
+        True(!playback.TryEvaluateAdvance(true, fast, 77, true, false, 110.0, 3.0, 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 77, true, false, 112.9, 3.0, 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 77, true, false, 113.0, 3.0, 0.7));
+
+        // 4. Loading a save with a DIFFERENT DialogueSerial starts a fresh readingDelay wait.
+        playback.StopFastTraversal(fast);
+        True(!playback.TryEvaluateAdvance(true, fast, 99, true, false, 120.0, 3.0, 0.7));
+        True(!playback.TryEvaluateAdvance(true, fast, 99, true, false, 122.9, 3.0, 0.7));
+        True(playback.TryEvaluateAdvance(true, fast, 99, true, false, 123.0, 3.0, 0.7));
+
+        // 5. Manual rewind / history / new game / title StopAll disables auto mode and clears timer.
+        playback.StopAll(fast);
+        True(!playback.AutoMode);
+        True(!fast.IsActive);
+        True(!playback.TryEvaluateAdvance(true, fast, 99, true, false, 200.0, 3.0, 0.7));
     }
 
     private static void WriteSingleBlockScript(string path, byte[] bytecode)

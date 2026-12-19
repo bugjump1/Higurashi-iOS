@@ -1164,8 +1164,7 @@ namespace Higurashi.IOS.Runtime
                 }
                 _host.StopAllAudio();
                 _host.PrepareForChapterJump();
-                _fastTraversal.Stop();
-                _autoMode = false;
+                _autoPlayback.StopAll(_fastTraversal);
                 _activeFragmentId = -1;
                 _pendingFragment50ContinuationAutoSave = false;
                 _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
@@ -1854,15 +1853,17 @@ namespace Higurashi.IOS.Runtime
             if (PcButton(new Rect(x, y, railWidth, buttonHeight),
                     _fastTraversal.IsActive ? "停止" : "快进", true))
             {
-                if (_fastTraversal.IsActive) _fastTraversal.Stop();
-                else _fastTraversal.StartForward();
+                if (_autoPlayback.ToggleHudFastForward(_fastTraversal))
+                {
+                    _host.StopVoices();
+                    _host.HistoryVisible = false;
+                }
                 SuppressInput();
             }
             y += buttonHeight + 7f * scale;
             if (PcButton(new Rect(x, y, railWidth, buttonHeight), "记录", true))
             {
-                _fastTraversal.Stop();
-                _autoMode = false;
+                _autoPlayback.StopAll(_fastTraversal);
                 _host.HistoryVisible = !_host.HistoryVisible;
                 if (_host.HistoryVisible)
                 {
@@ -1874,7 +1875,8 @@ namespace Higurashi.IOS.Runtime
             if (PcButton(new Rect(x, y, railWidth, buttonHeight), "菜单", true))
             {
                 _systemMenuVisible = true;
-                _fastTraversal.Stop();
+                _autoPlayback.StopFastTraversal(_fastTraversal);
+                _autoPlayback.OnOverlayOrPauseSuspended();
                 SuppressInput();
             }
 
