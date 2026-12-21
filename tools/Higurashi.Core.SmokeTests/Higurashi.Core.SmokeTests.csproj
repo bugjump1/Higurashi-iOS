@@ -20,6 +20,7 @@
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Persistence\SaveStatePolicy.cs" Link="Core\SaveStatePolicy.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Persistence\SaveFileReplacer.cs" Link="Core\SaveFileReplacer.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Persistence\SaveFlowPolicy.cs" Link="Core\SaveFlowPolicy.cs" />
+    <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Persistence\QuickLoadCandidatePolicy.cs" Link="Core\QuickLoadCandidatePolicy.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Data\SafePath.cs" Link="Core\SafePath.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Data\DataPackInstallInspector.cs" Link="Core\DataPackInstallInspector.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Data\AssetCascadeResolver.cs" Link="Core\AssetCascadeResolver.cs" />

@@ -123,7 +123,8 @@ internal static class Program
             SaveFileReplacerFaultInjectionNeverLosesThePreviousValidSave,
             SaveFileReplacerRecoversInterruptedCommitsWithoutDestroyingValidSaves,
             ReturnToTitleSavePolicyRespectsSettingAndNeverHidesFailedSave,
-            DataPackInstallInspectorDetectsMissingIncompleteAndReadyInstalls
+            DataPackInstallInspectorDetectsMissingIncompleteAndReadyInstalls,
+            QuickLoadCandidatePolicySkipsUnreadableSlotsAndKeepsLatestPriority
         };
 
         foreach (var test in tests)
@@ -4571,6 +4572,88 @@ internal static class Program
         {
             Directory.Delete(root, true);
         }
+    }
+
+    private static void QuickLoadCandidatePolicySkipsUnreadableSlotsAndKeepsLatestPriority()
+    {
+        QuickLoadSlotState S(int slot, bool exists, bool readable, long ticks)
+        {
+            return new QuickLoadSlotState(slot, exists, readable, ticks);
+        }
+
+        // Codex repro 1: damaged slot-1 header must not shadow valid slot-102,
+        // and fallback announcement must tell the player slot-1 was skipped for quick slot 2.
+        var damagedLatest = QuickLoadCandidatePolicy.BuildPlan(new[]
+        {
+            S(1, true, false, 0), S(0, false, false, 0), S(101, false, false, 0),
+            S(102, true, true, 500), S(103, false, false, 0)
+        });
+        True(damagedLatest.HasAnyPrimarySave);
+        Equal(1, damagedLatest.PrimaryExpectedSlot);
+        Equal("102", string.Join(",", damagedLatest.Candidates));
+        var damagedToast = QuickLoadCandidatePolicy.LoadedFallbackToast(
+            damagedLatest.PrimaryExpectedSlot, damagedLatest.Candidates[0]);
+        True(damagedToast.Contains("最新保存") && damagedToast.Contains("快速存档 2"));
+
+        // Codex repro 2: missing slot-1 still selects 102 without claiming slot-1 broke.
+        var missingLatest = QuickLoadCandidatePolicy.BuildPlan(new[]
+        {
+            S(1, false, false, 0), S(102, true, true, 500)
+        });
+        True(missingLatest.HasAnyPrimarySave);
+        Equal(102, missingLatest.PrimaryExpectedSlot);
+        Equal("102", string.Join(",", missingLatest.Candidates));
+        Equal(null, QuickLoadCandidatePolicy.LoadedFallbackToast(
+            missingLatest.PrimaryExpectedSlot, missingLatest.Candidates[0]));
+
+        // Healthy Latest Save keeps top priority even when quick slots are newer.
+        var healthy = QuickLoadCandidatePolicy.BuildPlan(new[]
+        {
+            S(1, true, true, 100), S(101, true, true, 200), S(102, true, true, 900),
+            S(103, true, true, 500), S(0, true, true, 50), S(201, true, true, 950),
+            S(2, true, true, 980)
+        });
+        Equal(1, healthy.PrimaryExpectedSlot);
+        Equal("1,102,103,101,0,2,201", string.Join(",", healthy.Candidates));
+        Equal(null, QuickLoadCandidatePolicy.LoadedFallbackToast(1, 1));
+
+        // Header-valid-but-VM/Host-corrupted slot-1 stays first so runtime can
+        // reject/rollback and fall through to 102, 101, 0, then auto/manual saves.
+        var bodyBrokenLatest = QuickLoadCandidatePolicy.BuildPlan(new[]
+        {
+            S(1, true, true, 1000), S(201, true, true, 800), S(3, true, true, 700)
+        });
+        Equal("1,201,3", string.Join(",", bodyBrokenLatest.Candidates));
+        True(QuickLoadCandidatePolicy.LoadedFallbackToast(1, 201).Contains("自动存档 1"));
+        True(QuickLoadCandidatePolicy.LoadedFallbackToast(1, 3).Contains("文件 02"));
+        True(QuickLoadCandidatePolicy.LoadedFallbackToast(1, 0).Contains("旧版最新保存"));
+
+        // Missing primary quick/latest slots never pull in unrelated manual/auto slots.
+        var manualOnly = QuickLoadCandidatePolicy.BuildPlan(new[]
+        {
+            S(2, true, true, 10), S(201, true, true, 20)
+        });
+        True(!manualOnly.HasAnyPrimarySave);
+        Equal(0, manualOnly.Candidates.Count);
+        Equal("没有快速存档", QuickLoadCandidatePolicy.NoUsableSaveToast(false));
+
+        // All primary candidates exist but are damaged -> preserves current progress.
+        var allDamaged = QuickLoadCandidatePolicy.BuildPlan(new[]
+        {
+            S(1, true, false, 0), S(101, true, false, 0)
+        });
+        True(allDamaged.HasAnyPrimarySave);
+        Equal(0, allDamaged.Candidates.Count);
+        True(QuickLoadCandidatePolicy.NoUsableSaveToast(true).Contains("保持不变"));
+
+        // Ties prefer the lower quick slot; fallback from broken 102 to 101 names both.
+        var tie = QuickLoadCandidatePolicy.BuildPlan(new[]
+        {
+            S(0, true, true, 1), S(102, true, true, 300), S(101, true, true, 300)
+        });
+        Equal("101,102,0", string.Join(",", tie.Candidates));
+        var quickFallback = QuickLoadCandidatePolicy.LoadedFallbackToast(102, 101);
+        True(quickFallback.Contains("快速存档 2") && quickFallback.Contains("快速存档 1"));
     }
 
     private sealed class DictionaryScriptRepository : IBurikoScriptRepository

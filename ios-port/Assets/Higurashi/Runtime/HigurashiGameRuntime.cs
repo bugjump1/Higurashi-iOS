@@ -2904,12 +2904,32 @@ namespace Higurashi.IOS.Runtime
 
         private void LoadGame(int slot)
         {
+            TryLoadGame(slot, allowInternalFallback: true, showFailureToast: true, successToastOverride: null);
+        }
+
+        /// <summary>
+        /// Transactional slot load. Any failure rolls the running story, timeline,
+        /// return checkpoints, and global progress back to the pre-load state and
+        /// returns false, never modifying or deleting the slot file on disk.
+        /// Manual loads preserve the existing in-place fallback semantics; quick
+        /// load passes <paramref name="allowInternalFallback"/> = false so it walks
+        /// its ordered candidate list without overwriting any damaged save file.
+        /// </summary>
+        private bool TryLoadGame(
+            int slot,
+            bool allowInternalFallback,
+            bool showFailureToast,
+            string successToastOverride)
+        {
             var path = SaveSlotPath(slot);
             if (!File.Exists(path))
             {
                 HigurashiDiagnosticLog.Warning("Load", "Requested empty slot=" + slot);
-                ShowToast("该槽位没有存档");
-                return;
+                if (showFailureToast)
+                {
+                    ShowToast("该槽位没有存档");
+                }
+                return false;
             }
 
             var previousGlobals = _runtime.Memory.CopyGlobalFlags();
@@ -2947,15 +2967,25 @@ namespace Higurashi.IOS.Runtime
                     IsKnownInvalidControlFlowSave(requestedInfo) ||
                     !IsRecoverableStorySaveState())
                 {
+                    if (!allowInternalFallback)
+                    {
+                        RestoreLoadRollbackState(rollback);
+                        HigurashiDiagnosticLog.Warning("Load",
+                            "Rejected non-story candidate slot=" + slot);
+                        return false;
+                    }
                     recoveredInfo = TryRestoreLatestRecoverableStorySlot(
                         slot, out loadedTimeline, out loadedTimelineChapter);
                     if (recoveredInfo == null)
                     {
                         RestoreLoadRollbackState(rollback);
-                        ShowToast("该存档不是可恢复的剧情状态，且没有其他有效存档");
+                        if (showFailureToast)
+                        {
+                            ShowToast("该存档不是可恢复的剧情状态，且没有其他有效存档");
+                        }
                         HigurashiDiagnosticLog.Warning("Load",
                             "Rejected non-story save slot=" + slot);
-                        return;
+                        return false;
                     }
                 }
                 // Merge session globals and capture the resumed checkpoint before
@@ -3031,13 +3061,14 @@ namespace Higurashi.IOS.Runtime
                     ? (slot == LatestSaveSlot
                         ? "最新保存异常，已恢复最近有效剧情存档"
                         : "该存档异常，已恢复最近有效剧情存档")
-                    : LoadCompletedMessage(slot));
+                    : (successToastOverride ?? LoadCompletedMessage(slot)));
                 HigurashiDiagnosticLog.Info("Load",
                     "Loaded slot=" + slot + " recoveredSlot=" +
                     (recoveredInfo == null ? -1 : recoveredInfo.Slot) +
                     " scope=" + _timelineScope +
                     " timeline=" + _timeline.Count +
                     " cursor=" + _timeline.Cursor + " " + RuntimeLocation());
+                return true;
             }
             catch (Exception exception)
             {
@@ -3052,7 +3083,11 @@ namespace Higurashi.IOS.Runtime
                 Debug.LogWarning("Unable to load game: " + exception);
                 HigurashiDiagnosticLog.Warning("Load",
                     "Load failed slot=" + slot + " " + exception.Message);
-                ShowToast(LoadFailedToastMessage(exception));
+                if (showFailureToast)
+                {
+                    ShowToast(LoadFailedToastMessage(exception));
+                }
+                return false;
             }
         }
 
@@ -3820,19 +3855,76 @@ namespace Higurashi.IOS.Runtime
 
         private void LoadLatestQuickGame()
         {
-            var slot = ReadSaveSlotInfo(LatestSaveSlot) != null
-                ? LatestSaveSlot
-                : FindLatestSlot(101, 103);
-            if (slot < 0 && ReadSaveSlotInfo(0) != null)
+            // Readable headers only: a damaged, truncated, cross-episode, or
+            // non-story newest slot must never shadow a valid older candidate,
+            // and damaged player saves are never overwritten or deleted.
+            var probe = new[]
             {
-                slot = 0;
+                QuickLoadCandidatePolicy.LatestSlot,
+                QuickLoadCandidatePolicy.LegacyLatestSlot,
+                QuickLoadCandidatePolicy.FirstQuickSlot,
+                QuickLoadCandidatePolicy.FirstQuickSlot + 1,
+                QuickLoadCandidatePolicy.LastQuickSlot,
+                QuickLoadCandidatePolicy.FirstAutoSlot,
+                QuickLoadCandidatePolicy.FirstAutoSlot + 1,
+                QuickLoadCandidatePolicy.LastAutoSlot,
+                2, 3, 4, 5, 6, 7, 8, 9, 10
+            };
+            var states = new List<QuickLoadSlotState>(probe.Length);
+            for (var i = 0; i < probe.Length; i++)
+            {
+                var candidateSlot = probe[i];
+                var exists = File.Exists(SaveSlotPath(candidateSlot));
+                var info = exists ? ReadSaveSlotInfo(candidateSlot) : null;
+                var readable = IsReadableSaveInfo(info) &&
+                    !IsKnownLegacyTipsBrowserSave(info) &&
+                    !IsKnownInvalidControlFlowSave(info);
+                states.Add(new QuickLoadSlotState(
+                    candidateSlot,
+                    exists,
+                    readable,
+                    readable ? info.Timestamp.ToUniversalTime().Ticks : 0L));
             }
-            if (slot < 0)
+
+            var plan = QuickLoadCandidatePolicy.BuildPlan(states);
+            if (!plan.HasAnyPrimarySave)
             {
-                ShowToast("没有快速存档");
+                ShowToast(QuickLoadCandidatePolicy.NoUsableSaveToast(false));
                 return;
             }
-            LoadGame(slot);
+
+            for (var i = 0; i < plan.Candidates.Count; i++)
+            {
+                var slot = plan.Candidates[i];
+                var announcement = QuickLoadCandidatePolicy.LoadedFallbackToast(
+                    plan.PrimaryExpectedSlot, slot);
+                HigurashiDiagnosticLog.Info("Load",
+                    "Quick-load candidate " + (i + 1) + "/" + plan.Candidates.Count +
+                    " slot=" + slot + " primaryExpected=" + plan.PrimaryExpectedSlot);
+                if (TryLoadGame(
+                        slot,
+                        allowInternalFallback: false,
+                        showFailureToast: false,
+                        successToastOverride: announcement))
+                {
+                    if (announcement != null)
+                    {
+                        HigurashiDiagnosticLog.Warning("Load",
+                            "Quick-load fell back from slot=" + plan.PrimaryExpectedSlot +
+                            " to slot=" + slot);
+                    }
+                    return;
+                }
+            }
+
+            // Every candidate failed; each attempt rolled back, so the running
+            // story, timeline, global progress, and all save files stay intact.
+            ShowToast(QuickLoadCandidatePolicy.NoUsableSaveToast(true));
+        }
+
+        private static bool IsReadableSaveInfo(SaveSlotInfo info)
+        {
+            return info != null && info.Timestamp > DateTime.MinValue;
         }
 
         private AutoSaveAttemptOutcome MaybeAutoSave(bool force)
