@@ -22,6 +22,7 @@ namespace Higurashi.IOS.Runtime.Data
         private string _status = "请选择数据包";
         private float _progress;
         private bool _isRunning;
+        private bool _lastImportSucceeded;
         private string _currentFile = string.Empty;
         private int _currentFileIndex;
         private int _totalFiles;
@@ -109,8 +110,39 @@ namespace Higurashi.IOS.Runtime.Data
 
         public static bool IsInstalled(string persistentDataPath)
         {
-            var manifestPath = Path.Combine(GetInstallPath(persistentDataPath), ManifestEntryName);
-            return File.Exists(manifestPath);
+            return InspectInstall(persistentDataPath) == DataPackInstallState.Ready;
+        }
+
+        /// <summary>
+        /// Cheap file-existence probe (manifest plus startup script). It never
+        /// hashes the multi-GB install; full verification only runs on import.
+        /// </summary>
+        public static DataPackInstallState InspectInstall(string persistentDataPath)
+        {
+            return DataPackInstallInspector.Inspect(GetInstallPath(persistentDataPath));
+        }
+
+        /// <summary>True only after the most recent import fully verified and installed a pack.</summary>
+        public bool LastImportSucceeded
+        {
+            get
+            {
+                lock (_stateLock)
+                {
+                    return _lastImportSucceeded;
+                }
+            }
+        }
+
+        public void ResetImportResult()
+        {
+            lock (_stateLock)
+            {
+                if (!_isRunning)
+                {
+                    _lastImportSucceeded = false;
+                }
+            }
         }
 
         public bool BeginImport(string persistentDataPath)
@@ -151,6 +183,7 @@ namespace Higurashi.IOS.Runtime.Data
                 }
 
                 _isRunning = true;
+                _lastImportSucceeded = false;
                 _progress = 0;
                 _status = "正在验证数据包…";
                 _currentFile = string.Empty;
@@ -283,7 +316,7 @@ namespace Higurashi.IOS.Runtime.Data
                     throw;
                 }
 
-                SetFinished("数据包导入成功，正在启动游戏…", 1f);
+                SetFinished("数据包导入成功，正在启动游戏…", 1f, true);
             }
             catch (Exception exception)
             {
@@ -509,13 +542,14 @@ namespace Higurashi.IOS.Runtime.Data
             }
         }
 
-        private void SetFinished(string status, float progress = 0)
+        private void SetFinished(string status, float progress = 0, bool succeeded = false)
         {
             lock (_stateLock)
             {
                 _status = status;
                 _progress = progress;
                 _isRunning = false;
+                _lastImportSucceeded = succeeded;
                 _currentFile = string.Empty;
                 if (progress >= 1f)
                 {

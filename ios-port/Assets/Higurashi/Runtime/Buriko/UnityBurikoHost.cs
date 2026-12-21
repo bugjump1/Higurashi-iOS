@@ -472,6 +472,32 @@ namespace Higurashi.IOS.Runtime.Buriko
             _audio.Initialize(installedGameDataRoot, this);
             ApplyAudioSettings();
         }
+
+        /// <summary>
+        /// Releases everything <see cref="Initialize"/> and a failed start may have
+        /// created (audio sources, active movie, subscribers) so the runtime can
+        /// discard this host and build a fresh one after a re-import.
+        /// </summary>
+        public void Shutdown()
+        {
+            MovieFinished = null;
+            try
+            {
+                CancelActiveMovie();
+            }
+            catch (Exception exception)
+            {
+                HigurashiDiagnosticLog.Warning("Runtime",
+                    "Movie cancel during shutdown failed: " + exception.Message);
+            }
+
+            if (_audio != null)
+            {
+                _audio.Release();
+                Destroy(_audio);
+                _audio = null;
+            }
+        }
         public Vector2 WindowPresentationOffset
         {
             get
@@ -6376,6 +6402,23 @@ namespace Higurashi.IOS.Runtime.Buriko
         {
             _resolver = new AssetCascadeResolver(installedGameDataRoot);
             _host = host;
+        }
+
+        public void Release()
+        {
+            StopAllCoroutines();
+            StopAll();
+            foreach (var pair in _sources)
+            {
+                if (pair.Value != null)
+                {
+                    Destroy(pair.Value);
+                }
+            }
+            _sources.Clear();
+            _generations.Clear();
+            _pendingGenerations.Clear();
+            _bgmState.Clear();
         }
 
         public void PlayBgm(int channel, string filename, float volume, BurikoMemory memory)

@@ -122,7 +122,8 @@ internal static class Program
             SaveFileReplacerCreatesReplacesAndLeavesNoTemporaryFiles,
             SaveFileReplacerFaultInjectionNeverLosesThePreviousValidSave,
             SaveFileReplacerRecoversInterruptedCommitsWithoutDestroyingValidSaves,
-            ReturnToTitleSavePolicyRespectsSettingAndNeverHidesFailedSave
+            ReturnToTitleSavePolicyRespectsSettingAndNeverHidesFailedSave,
+            DataPackInstallInspectorDetectsMissingIncompleteAndReadyInstalls
         };
 
         foreach (var test in tests)
@@ -4522,6 +4523,54 @@ internal static class Program
         True(SaveFlowPolicy.SaveResultToast(SaveAttemptResult.Failed, "x").Contains("失败"));
         True(ReturnToTitleSavePolicy.SaveFailedToast().Contains("重试") &&
              ReturnToTitleSavePolicy.SaveFailedToast().Contains("放弃"));
+    }
+
+    private static void DataPackInstallInspectorDetectsMissingIncompleteAndReadyInstalls()
+    {
+        var root = NewIsolatedTestDirectory("install");
+        try
+        {
+            Equal(DataPackInstallState.Missing, DataPackInstallInspector.Inspect(root));
+            Equal(DataPackInstallState.Missing, DataPackInstallInspector.Inspect(null));
+            Equal(DataPackInstallState.Missing, DataPackInstallInspector.Inspect(""));
+
+            // Startup script without a manifest is not an install.
+            var chinese = Path.Combine(root, "StreamingAssets", "CompiledChineseScripts");
+            Directory.CreateDirectory(chinese);
+            File.WriteAllBytes(Path.Combine(chinese, "init.mg"), new byte[] { 1 });
+            Equal(DataPackInstallState.Missing, DataPackInstallInspector.Inspect(root));
+            File.Delete(Path.Combine(chinese, "init.mg"));
+
+            // Manifest present, init.mg missing -> must NOT count as ready.
+            File.WriteAllText(Path.Combine(root, "manifest.json"), "{}");
+            Equal(DataPackInstallState.Incomplete, DataPackInstallInspector.Inspect(root));
+            Equal(false, DataPackInstallInspector.Inspect(root) == DataPackInstallState.Ready);
+
+            // Any directory of the cascade providing init.mg is enough (EP08 ships
+            // CompiledScripts/CompiledUpdateScripts only).
+            var update = Path.Combine(root, "StreamingAssets", "CompiledUpdateScripts");
+            Directory.CreateDirectory(update);
+            File.WriteAllBytes(Path.Combine(update, "init.mg"), new byte[] { 1 });
+            Equal(DataPackInstallState.Ready, DataPackInstallInspector.Inspect(root));
+            File.Delete(Path.Combine(update, "init.mg"));
+            var original = Path.Combine(root, "StreamingAssets", "CompiledScripts");
+            Directory.CreateDirectory(original);
+            File.WriteAllBytes(Path.Combine(original, "init.mg"), new byte[] { 1 });
+            Equal(DataPackInstallState.Ready, DataPackInstallInspector.Inspect(root));
+
+            // The probe only checks file existence (no hashing, no reads).
+            var probes = new List<string>();
+            Equal(DataPackInstallState.Ready, DataPackInstallInspector.Inspect(root, path =>
+            {
+                probes.Add(path);
+                return File.Exists(path);
+            }));
+            True(probes.Count <= 4);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     }
 
     private sealed class DictionaryScriptRepository : IBurikoScriptRepository

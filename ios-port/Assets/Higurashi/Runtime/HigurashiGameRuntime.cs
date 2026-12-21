@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using Higurashi.IOS.Buriko;
 using Higurashi.IOS.Compatibility;
+using Higurashi.IOS.Data;
 using Higurashi.IOS.Input;
 using Higurashi.IOS.Playback;
 using Higurashi.IOS.Persistence;
@@ -63,6 +64,12 @@ namespace Higurashi.IOS.Runtime
         private bool _showHelpWhenGameplayStarts;
         private float _episodeEightCreditsAutoAdvanceAt = -1f;
         private bool _initializationAttempted;
+        // Set when startup failed (exception or VM fault). The partially built
+        // host has been torn down and the import screen offers re-import.
+        private bool _initializationFailed;
+        // The player chose to re-import after a failed start; the failure text
+        // yields to the import progress until the new pack finishes.
+        private bool _reimportPending;
         private bool _returnTitleSaveFailed;
         private SaveAttemptResult _lastChapterCompletionSaveResult = SaveAttemptResult.Saved;
         private RuntimeCheckpoint _titleCheckpoint;
@@ -197,9 +204,20 @@ namespace Higurashi.IOS.Runtime
             HigurashiDiagnosticLog.Info("App", BuildDiagnosticState("Awake"));
 
             RecoverInterruptedSaveFiles();
-            if (DataPackImportService.IsInstalled(Application.persistentDataPath))
+            var installState = DataPackImportService.InspectInstall(Application.persistentDataPath);
+            if (installState == DataPackInstallState.Ready)
             {
                 InitializeRuntime();
+            }
+            else if (installState == DataPackInstallState.Incomplete)
+            {
+                // The manifest exists but the VM cannot start from this install.
+                // Saves, settings and unlocks are untouched; re-importing swaps
+                // the install atomically after full verification.
+                HigurashiDiagnosticLog.Warning("Runtime",
+                    "Installed data is incomplete (startup script missing); offering re-import.");
+                _dataPack.SetWaitingStatus(
+                    "导入失败：已安装的数据包不完整或已损坏，请重新选择并导入数据包。");
             }
         }
 
@@ -255,7 +273,8 @@ namespace Higurashi.IOS.Runtime
         private void Update()
         {
             ApplyLandscapeOrientation();
-            if (_runtime == null && !_initializationAttempted &&
+            PollReimportAfterFailedStart();
+            if (_runtime == null && !_initializationAttempted && !_dataPack.IsRunning &&
                 DataPackImportService.IsInstalled(Application.persistentDataPath))
             {
                 InitializeRuntime();
@@ -369,6 +388,14 @@ namespace Higurashi.IOS.Runtime
             }
 
             _dataPack.SetWaitingStatus("请在 iOS“文件”中选择本章数据包…");
+            if (_initializationFailed)
+            {
+                // Recovery path: the previous install could not start. Show the
+                // import progress instead of the stale failure and wait for a
+                // fully verified replacement before trying to start again.
+                _reimportPending = true;
+                _dataPack.ResetImportResult();
+            }
             _dataPackFilePicker.Pick(
                 DataPackImportService.GetIncomingPackPath(Application.persistentDataPath),
                 selectedPath =>
@@ -411,7 +438,7 @@ namespace Higurashi.IOS.Runtime
 
                 if (_runtime.BlockReason == BurikoBlockReason.Faulted)
                 {
-                    _runtimeStatus = FormatRuntimeFault();
+                    AbandonFailedInitialization(FormatRuntimeFault());
                     return;
                 }
 
@@ -424,10 +451,60 @@ namespace Higurashi.IOS.Runtime
             }
             catch (Exception exception)
             {
-                _runtimeStatus = "Runtime initialization failed: " + exception;
-                HigurashiDiagnosticLog.Warning("Runtime", _runtimeStatus);
-                _runtime = null;
+                AbandonFailedInitialization("Runtime initialization failed: " + exception);
             }
+        }
+
+        /// <summary>
+        /// Tears down everything a failed start created (host component, audio
+        /// sources, event subscription, VM) so a later re-import can start from a
+        /// clean slate without duplicating components. Saves, PlayerPrefs, settings
+        /// and unlock progress are deliberately untouched, and nothing re-attempts
+        /// initialization until a new data pack finishes importing.
+        /// </summary>
+        private void AbandonFailedInitialization(string status)
+        {
+            _runtimeStatus = status;
+            _initializationFailed = true;
+            _initializationAttempted = true;
+            HigurashiDiagnosticLog.Warning("Runtime", status);
+            if (_host != null)
+            {
+                _host.MovieFinished -= HandleMovieFinished;
+                _host.enabled = false;
+                try
+                {
+                    _host.Shutdown();
+                }
+                catch (Exception exception)
+                {
+                    HigurashiDiagnosticLog.Warning("Runtime",
+                        "Host shutdown after failed start threw: " + exception.Message);
+                }
+                Destroy(_host);
+                _host = null;
+            }
+            _runtime = null;
+            _scripts = null;
+            _titleCheckpoint = null;
+            _timeline.Clear();
+            _autoPlayback.StopAll(_fastTraversal);
+            CloseAllModals();
+        }
+
+        private void PollReimportAfterFailedStart()
+        {
+            if (!_reimportPending || _dataPack.IsRunning || !_dataPack.LastImportSucceeded)
+            {
+                return;
+            }
+
+            // The replacement pack passed ZIP SHA-256, manifest, size and
+            // per-file verification and was swapped in atomically.
+            _reimportPending = false;
+            _initializationFailed = false;
+            _initializationAttempted = false;
+            _runtimeStatus = "Waiting for game data";
         }
 
         private void HandleInput(NovelInputAction action)
@@ -911,8 +988,14 @@ namespace Higurashi.IOS.Runtime
                 UpdateBadEndingDecision();
                 if (_runtime.BlockReason == BurikoBlockReason.Faulted)
                 {
-                    _runtimeStatus = FormatRuntimeFault();
+                    var fault = FormatRuntimeFault();
                     _fastTraversal.Stop();
+                    if (_titleCheckpoint == null)
+                    {
+                        AbandonFailedInitialization(fault);
+                        return;
+                    }
+                    _runtimeStatus = fault;
                 }
                 return;
             }

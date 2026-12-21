@@ -97,8 +97,25 @@ namespace Higurashi.IOS.Runtime
 
             if (_runtime.BlockReason == BurikoBlockReason.Faulted)
             {
-                DrawPanel(Inset(GetGuiSafeArea(), 32f * UiScale), new Color(0.15f, 0f, 0f, 0.96f));
-                GUI.Label(Inset(GetGuiSafeArea(), 52f * UiScale), _runtimeStatus, _statusStyle);
+                var faultPanel = Inset(GetGuiSafeArea(), 32f * UiScale);
+                DrawPanel(faultPanel, new Color(0.15f, 0f, 0f, 0.96f));
+                var buttonHeight = Mathf.Max(44f, 48f * UiScale);
+                var buttonWidth = Mathf.Clamp(faultPanel.width * 0.34f, 200f * UiScale, 320f * UiScale);
+                var labelRect = new Rect(
+                    faultPanel.x + 20f * UiScale,
+                    faultPanel.y + 20f * UiScale,
+                    faultPanel.width - 40f * UiScale,
+                    Mathf.Max(40f, faultPanel.height - buttonHeight - 56f * UiScale));
+                GUI.Label(labelRect, _runtimeStatus, _statusStyle);
+                if (PcButton(new Rect(
+                        faultPanel.center.x - buttonWidth * 0.5f,
+                        faultPanel.yMax - buttonHeight - 20f * UiScale,
+                        buttonWidth,
+                        buttonHeight), "重新选择数据包", true))
+                {
+                    AbandonFailedInitialization(_runtimeStatus);
+                    BeginDataPackSelection();
+                }
             }
             else if (_host.CreditsVisible)
             {
@@ -2724,19 +2741,20 @@ namespace Higurashi.IOS.Runtime
                     packNameWidth, header.height),
                 HigurashiActiveChapter.Profile.DataPackFileName, _importDetailRightStyle);
 
-            var status = _initializationAttempted ? _runtimeStatus : _dataPack.Status;
-            var progress = _initializationAttempted ? 1f : Mathf.Clamp01(_dataPack.Progress);
-            var stage = ImportStage(status, progress, _dataPack.IsRunning, _initializationAttempted);
+            var initStatusVisible = _initializationAttempted && !_reimportPending;
+            var status = initStatusVisible ? _runtimeStatus : _dataPack.Status;
+            var progress = initStatusVisible ? 1f : Mathf.Clamp01(_dataPack.Progress);
+            var stage = ImportStage(status, progress, _dataPack.IsRunning, initStatusVisible);
             DrawImportSteps(new Rect(panel.x + paddingX, panel.y + panel.height * 0.19f,
                 panel.width - paddingX * 2f, panel.height * 0.20f), stage, scale);
 
             var body = new Rect(panel.x + paddingX, panel.y + panel.height * 0.49f,
                 panel.width - paddingX * 2f, panel.height * 0.29f);
             var failed = IsImportFailure(status) ||
-                         (_initializationAttempted &&
+                         (initStatusVisible &&
                           (ContainsImportText(status, "failed") ||
                            ContainsImportText(status, "fault")));
-            var headline = ImportHeadline(status, _dataPack.IsRunning, _initializationAttempted);
+            var headline = ImportHeadline(status, _dataPack.IsRunning, initStatusVisible);
             var percentWidth = Mathf.Clamp(body.width * 0.16f, 76f * scale, 150f * scale);
             var statusHeight = Mathf.Max(34f, body.height * 0.31f);
             var statusStyle = failed ? new GUIStyle(_importStatusStyle) : _importStatusStyle;
@@ -2747,7 +2765,7 @@ namespace Higurashi.IOS.Runtime
             GUI.Label(new Rect(body.x, body.y, body.width - percentWidth - 12f * scale,
                     statusHeight), headline, statusStyle);
 
-            if (_dataPack.IsRunning || progress > 0f || _initializationAttempted)
+            if (_dataPack.IsRunning || progress > 0f || initStatusVisible)
             {
                 GUI.Label(new Rect(body.xMax - percentWidth, body.y,
                         percentWidth, statusHeight),
@@ -2769,7 +2787,7 @@ namespace Higurashi.IOS.Runtime
                         body.width * 0.32f, 26f * scale),
                     count, _importDetailRightStyle);
             }
-            else if (!_initializationAttempted && !failed)
+            else if (!initStatusVisible && !failed)
             {
                 var buttonWidth = Mathf.Clamp(body.width * 0.46f, 260f * scale, 520f * scale);
                 var buttonHeight = Mathf.Max(44f, 54f * scale);
@@ -2793,7 +2811,7 @@ namespace Higurashi.IOS.Runtime
             GUI.Label(new Rect(panel.x + paddingX + 16f * scale, footerY + 7f * scale,
                     panel.width * 0.57f, Mathf.Max(1f, footerHeight - 10f * scale)),
                 footerText, _importDetailStyle);
-            if (failed && !_initializationAttempted && !_dataPack.IsRunning)
+            if (failed && !_dataPack.IsRunning)
             {
                 var retryWidth = Mathf.Clamp(panel.width * 0.27f, 150f * scale, 260f * scale);
                 var retryHeight = Mathf.Max(44f, 44f * scale);
@@ -2926,6 +2944,8 @@ namespace Higurashi.IOS.Runtime
                    ContainsImportText(status, "未找到所选数据包") ||
                    ContainsImportText(status, "复制数据包失败") ||
                    ContainsImportText(status, "无法打开 iOS 文件选择器") ||
+                   ContainsImportText(status, "不支持 iOS 文件选择器") ||
+                   ContainsImportText(status, "未能读取所选文件") ||
                    ContainsImportText(status, "没有选中数据包");
         }
 
