@@ -40,6 +40,9 @@ namespace Higurashi.IOS.Runtime
         private const int LatestSaveSlot = 1;
         private readonly FastTraversalController _fastTraversal = new FastTraversalController(10f);
         private readonly AutoPlaybackController _autoPlayback = new AutoPlaybackController();
+        private readonly StartupLifecycleController _startupLifecycle = new StartupLifecycleController();
+        private readonly RuntimeSessionOverlayState<RuntimeCheckpoint, SuspendedTimelineState> _session =
+            new RuntimeSessionOverlayState<RuntimeCheckpoint, SuspendedTimelineState>();
         private readonly DataPackImportService _dataPack = new DataPackImportService();
         private readonly CheckpointTimeline<RuntimeCheckpoint> _timeline =
             new CheckpointTimeline<RuntimeCheckpoint>(200, preserveFirst: true);
@@ -50,9 +53,21 @@ namespace Higurashi.IOS.Runtime
         private BurikoRuntime _runtime;
         private UnityBurikoHost _host;
         private HigurashiUserSettings _settings;
-        private string _runtimeStatus = "Waiting for game data";
-        private int _capturedDialogueSerial;
-        private int _dialoguesSinceAutoSave;
+        private string _runtimeStatus
+        {
+            get => _startupLifecycle.RuntimeStatus;
+            set => _startupLifecycle.RuntimeStatus = value;
+        }
+        private int _capturedDialogueSerial
+        {
+            get => _session.CapturedDialogueSerial;
+            set => _session.CapturedDialogueSerial = value;
+        }
+        private int _dialoguesSinceAutoSave
+        {
+            get => _session.DialoguesSinceAutoSave;
+            set => _session.DialoguesSinceAutoSave = value;
+        }
         private float _lastAutoSaveAt;
         private float _nextSaveProgressScanAt;
         private int _suppressInputUntilFrame;
@@ -63,32 +78,88 @@ namespace Higurashi.IOS.Runtime
         private bool _autoMode => _autoPlayback.AutoMode;
         private bool _showHelpWhenGameplayStarts;
         private float _episodeEightCreditsAutoAdvanceAt = -1f;
-        private bool _initializationAttempted;
-        // Set when startup failed (exception or VM fault). The partially built
-        // host has been torn down and the import screen offers re-import.
-        private bool _initializationFailed;
-        // The player chose to re-import after a failed start; the failure text
-        // yields to the import progress until the new pack finishes.
-        private bool _reimportPending;
+        private bool _initializationAttempted => _startupLifecycle.InitializationAttempted;
+        private bool _initializationFailed => _startupLifecycle.InitializationFailed;
+        private bool _reimportPending => _startupLifecycle.ReimportPending;
         private bool _returnTitleSaveFailed;
         private SaveAttemptResult _lastChapterCompletionSaveResult = SaveAttemptResult.Saved;
-        private RuntimeCheckpoint _titleCheckpoint;
-        private RuntimeCheckpoint _tipsLibraryReturnCheckpoint;
-        private SuspendedTimelineState _tipsSuspendedTimeline;
-        private RuntimeCheckpoint _standaloneTipsTitleCheckpoint;
-        private RuntimeCheckpoint _bonusContentReturnCheckpoint;
-        private RuntimeCheckpoint _storyChoiceCheckpoint;
-        private int _tipsLibraryReturnCallDepth;
-        private int _bonusContentReturnCallDepth;
-        private int _timelineChapterNumber = -1;
-        private TimelineScope _timelineScope;
+        private RuntimeCheckpoint _titleCheckpoint
+        {
+            get => _session.TitleCheckpoint;
+            set => _session.TitleCheckpoint = value;
+        }
+        private RuntimeCheckpoint _tipsLibraryReturnCheckpoint
+        {
+            get => _session.TipsLibraryReturnCheckpoint;
+            set => _session.TipsLibraryReturnCheckpoint = value;
+        }
+        private SuspendedTimelineState _tipsSuspendedTimeline
+        {
+            get => _session.TipsSuspendedTimeline;
+            set => _session.TipsSuspendedTimeline = value;
+        }
+        private RuntimeCheckpoint _standaloneTipsTitleCheckpoint
+        {
+            get => _session.StandaloneTipsTitleCheckpoint;
+            set => _session.StandaloneTipsTitleCheckpoint = value;
+        }
+        private RuntimeCheckpoint _bonusContentReturnCheckpoint
+        {
+            get => _session.BonusContentReturnCheckpoint;
+            set => _session.BonusContentReturnCheckpoint = value;
+        }
+        private RuntimeCheckpoint _storyChoiceCheckpoint
+        {
+            get => _session.StoryChoiceCheckpoint;
+            set => _session.StoryChoiceCheckpoint = value;
+        }
+        private int _tipsLibraryReturnCallDepth
+        {
+            get => _session.TipsLibraryReturnCallDepth;
+            set => _session.TipsLibraryReturnCallDepth = value;
+        }
+        private int _bonusContentReturnCallDepth
+        {
+            get => _session.BonusContentReturnCallDepth;
+            set => _session.BonusContentReturnCallDepth = value;
+        }
+        private int _timelineChapterNumber
+        {
+            get => _session.TimelineChapterNumber;
+            set => _session.TimelineChapterNumber = value;
+        }
+        private TimelineScope _timelineScope
+        {
+            get => _session.TimelineScope;
+            set => _session.TimelineScope = value;
+        }
         private readonly BadEndingTrackingState _badEndingState = new BadEndingTrackingState();
         private bool _badEndingDecisionVisible => _badEndingState.BadEndingDecisionVisible;
-        private string _lastStoryChoiceRefusalKey = string.Empty;
-        private int _activeFragmentId = -1;
-        private int _fragmentSessionId;
-        private int _tipSessionId;
-        private bool _pendingFragment50ContinuationAutoSave;
+        private string _lastStoryChoiceRefusalKey
+        {
+            get => _session.LastStoryChoiceRefusalKey;
+            set => _session.LastStoryChoiceRefusalKey = value;
+        }
+        private int _activeFragmentId
+        {
+            get => _session.ActiveFragmentId;
+            set => _session.ActiveFragmentId = value;
+        }
+        private int _fragmentSessionId
+        {
+            get => _session.FragmentSessionId;
+            set => _session.FragmentSessionId = value;
+        }
+        private int _tipSessionId
+        {
+            get => _session.TipSessionId;
+            set => _session.TipSessionId = value;
+        }
+        private bool _pendingFragment50ContinuationAutoSave
+        {
+            get => _session.PendingFragment50ContinuationAutoSave;
+            set => _session.PendingFragment50ContinuationAutoSave = value;
+        }
         private int _cachedPersistedGlobalTipsProgress = -1;
         private int _lastPersistedRedBox = int.MinValue;
         private int _lastPersistedBlueBox = int.MinValue;
@@ -200,7 +271,13 @@ namespace Higurashi.IOS.Runtime
             _dataPackFilePicker = gameObject.AddComponent<IOSDataPackFilePicker>();
             _touchInput.ActionRaised += HandleInput;
             _touchInput.UiHitTest = UiConsumesPoint;
-            _fastTraversal.ModeChanged += mode => _runtimeStatus = "Traversal: " + mode;
+            _fastTraversal.ModeChanged += mode =>
+            {
+                if (_runtime != null && !_initializationFailed)
+                {
+                    _runtimeStatus = "Traversal: " + mode;
+                }
+            };
             HigurashiDiagnosticLog.Info("App", BuildDiagnosticState("Awake"));
 
             RecoverInterruptedSaveFiles();
@@ -274,8 +351,10 @@ namespace Higurashi.IOS.Runtime
         {
             ApplyLandscapeOrientation();
             PollReimportAfterFailedStart();
-            if (_runtime == null && !_initializationAttempted && !_dataPack.IsRunning &&
-                DataPackImportService.IsInstalled(Application.persistentDataPath))
+            if (_startupLifecycle.ShouldInitializeOnUpdate(
+                    _runtime != null,
+                    _dataPack.IsRunning,
+                    DataPackImportService.IsInstalled(Application.persistentDataPath)))
             {
                 InitializeRuntime();
             }
@@ -295,7 +374,10 @@ namespace Higurashi.IOS.Runtime
                 _runtime.AdvanceTime(Mathf.CeilToInt(Time.unscaledDeltaTime * 1000f));
                 if (_runtime.BlockReason == BurikoBlockReason.None)
                 {
-                    DriveRuntime(false);
+                    if (!DriveRuntime(false))
+                    {
+                        return;
+                    }
                 }
             }
 
@@ -305,7 +387,10 @@ namespace Higurashi.IOS.Runtime
                 _host.ConsumeCompletedBlockingAnimation())
             {
                 _runtime.ResumeInput();
-                DriveRuntime(false);
+                if (!DriveRuntime(false))
+                {
+                    return;
+                }
             }
 
             if (!gameplayPausedByOverlay)
@@ -393,7 +478,7 @@ namespace Higurashi.IOS.Runtime
                 // Recovery path: the previous install could not start. Show the
                 // import progress instead of the stale failure and wait for a
                 // fully verified replacement before trying to start again.
-                _reimportPending = true;
+                _startupLifecycle.OnReimportSelectionStarted();
                 _dataPack.ResetImportResult();
             }
             _dataPackFilePicker.Pick(
@@ -408,7 +493,12 @@ namespace Higurashi.IOS.Runtime
 
         private void InitializeRuntime()
         {
-            _initializationAttempted = true;
+            // Clear any transient checkpoints or session cursors before building
+            // a new VM/Host so a re-imported pack can never resume stale TIPS,
+            // bonus, choice, bad-ending, or fragment state. Disk saves, settings,
+            // PlayerPrefs, and permanent unlocks are untouched.
+            ResetTransientSessionState();
+            _startupLifecycle.BeginInitialization();
             try
             {
                 BurikoOperationCatalog.ConfigureForEpisode(HigurashiActiveChapter.Profile.EpisodeNumber);
@@ -424,8 +514,6 @@ namespace Higurashi.IOS.Runtime
                 _host.Initialize(installRoot, _settings);
                 _host.MovieFinished += HandleMovieFinished;
                 _runtime = new BurikoRuntime(repository, _host);
-                _autoPlayback.StopAll(_fastTraversal);
-                _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
                 _runtime.Start("init");
                 var openingPreference = PlayerPrefs.GetInt(OpeningPreferenceKey, 0);
                 if (openingPreference > 0)
@@ -434,7 +522,12 @@ namespace Higurashi.IOS.Runtime
                 }
                 RestorePersistedEpisodeFourBoxFlags();
                 SyncGlobalTipsProgressWithMemory();
-                DriveRuntime(false);
+                if (!DriveRuntime(false) || _runtime == null || _host == null)
+                {
+                    // DriveRuntime already abandoned startup and recorded the
+                    // root-cause VM fault; exit cleanly without dereferencing.
+                    return;
+                }
 
                 if (_runtime.BlockReason == BurikoBlockReason.Faulted)
                 {
@@ -446,7 +539,7 @@ namespace Higurashi.IOS.Runtime
                 _capturedDialogueSerial = _host.DialogueSerial;
                 _lastAutoSaveAt = Time.unscaledTime;
                 RefreshUnlockProgressFromSaves();
-                _runtimeStatus = "Ready";
+                _startupLifecycle.MarkReady();
                 HigurashiDiagnosticLog.Info("Runtime", BuildDiagnosticState("Initialized"));
             }
             catch (Exception exception)
@@ -456,18 +549,59 @@ namespace Higurashi.IOS.Runtime
         }
 
         /// <summary>
-        /// Tears down everything a failed start created (host component, audio
-        /// sources, event subscription, VM) so a later re-import can start from a
-        /// clean slate without duplicating components. Saves, PlayerPrefs, settings
-        /// and unlock progress are deliberately untouched, and nothing re-attempts
-        /// initialization until a new data pack finishes importing.
+        /// Centralized, idempotent reset of all transient per-session state
+        /// (return checkpoints, suspended TIPS timeline, story choice &amp; bad-ending
+        /// tracking, fragment cursors, dialogue/auto-save counters, and UI modals).
+        /// Never touches disk saves, PlayerPrefs, user settings, OP preference,
+        /// or permanent unlock records.
+        /// </summary>
+        private void ResetTransientSessionState()
+        {
+            _autoPlayback.StopAll(_fastTraversal);
+            if (_touchInput != null)
+            {
+                _touchInput.FastTraversalActive = false;
+            }
+            _session.ResetAll();
+            _timeline.Clear();
+            _badEndingState.ResetAll();
+            _tipsChapterAutoSaveTracker.ResetForNewStoryLifecycle();
+            _lastChapterCompletionSaveResult = SaveAttemptResult.Saved;
+            _lastAutoSaveAt = 0f;
+            _nextSaveProgressScanAt = 0f;
+            _suppressInputUntilFrame = 0;
+            _showHelpWhenGameplayStarts = false;
+            _episodeEightCreditsAutoAdvanceAt = -1f;
+            _orderedLayers.Clear();
+            _cachedPersistedGlobalTipsProgress = -1;
+            _lastPersistedRedBox = int.MinValue;
+            _lastPersistedBlueBox = int.MinValue;
+            _historyScroll = Vector2.zero;
+            _historyAutoScrollPending = false;
+            _chapterJumpSections.Clear();
+            _chapterJumpScroll = Vector2.zero;
+            _settingsScroll = Vector2.zero;
+            _portCreditTapCount = 0;
+            _portCreditTapDeadline = 0f;
+            CloseAllModals();
+        }
+
+        /// <summary>
+        /// Tears down everything a failed start or runtime fault created (host
+        /// component, audio sources, event subscription, VM, and all transient
+        /// session checkpoints) so a later re-import starts from a clean slate
+        /// without duplicating components or resuming stale session state.
+        /// Preserves the initial fault status if called again after teardown.
         /// </summary>
         private void AbandonFailedInitialization(string status)
         {
-            _runtimeStatus = status;
-            _initializationFailed = true;
-            _initializationAttempted = true;
-            HigurashiDiagnosticLog.Warning("Runtime", status);
+            var hadLiveObjects = _runtime != null || _host != null;
+            if (!_startupLifecycle.TryRecordAbandonment(status, hadLiveObjects))
+            {
+                return;
+            }
+
+            HigurashiDiagnosticLog.Warning("Runtime", _runtimeStatus);
             if (_host != null)
             {
                 _host.MovieFinished -= HandleMovieFinished;
@@ -486,30 +620,18 @@ namespace Higurashi.IOS.Runtime
             }
             _runtime = null;
             _scripts = null;
-            _titleCheckpoint = null;
-            _timeline.Clear();
-            _autoPlayback.StopAll(_fastTraversal);
-            CloseAllModals();
+            ResetTransientSessionState();
         }
 
         private void PollReimportAfterFailedStart()
         {
-            if (!_reimportPending || _dataPack.IsRunning || !_dataPack.LastImportSucceeded)
-            {
-                return;
-            }
-
-            // The replacement pack passed ZIP SHA-256, manifest, size and
-            // per-file verification and was swapped in atomically.
-            _reimportPending = false;
-            _initializationFailed = false;
-            _initializationAttempted = false;
-            _runtimeStatus = "Waiting for game data";
+            _startupLifecycle.TryConsumeCompletedReimport(
+                _dataPack.IsRunning, _dataPack.LastImportSucceeded);
         }
 
         private void HandleInput(NovelInputAction action)
         {
-            if (Time.frameCount <= _suppressInputUntilFrame || _runtime == null)
+            if (Time.frameCount <= _suppressInputUntilFrame || _runtime == null || _host == null)
             {
                 return;
             }
@@ -680,8 +802,7 @@ namespace Higurashi.IOS.Runtime
             }
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
-            DriveRuntime(false);
-            return true;
+            return DriveRuntime(false);
         }
 
         private void UpdateHistoryTouchScroll()
@@ -700,7 +821,8 @@ namespace Higurashi.IOS.Runtime
 
         public bool StepForward()
         {
-            if (_runtime == null || _runtime.BlockReason == BurikoBlockReason.Faulted ||
+            if (_runtime == null || _host == null ||
+                _runtime.BlockReason == BurikoBlockReason.Faulted ||
                 IsModalVisible || _host.HistoryVisible ||
                 _host.TitleVisible || _host.ChoiceVisible ||
                 _host.CreditsVisible || _host.ChapterPreviewVisible ||
@@ -740,7 +862,10 @@ namespace Higurashi.IOS.Runtime
             if (_runtime.BlockReason == BurikoBlockReason.Host && _host.SkipBlockingAnimation())
             {
                 _runtime.ResumeInput();
-                DriveRuntime(_fastTraversal.IsActive);
+                if (!DriveRuntime(_fastTraversal.IsActive))
+                {
+                    return false;
+                }
                 CaptureDialogueCheckpoint();
                 return true;
             }
@@ -756,7 +881,10 @@ namespace Higurashi.IOS.Runtime
             }
 
             var previousSerial = _host.DialogueSerial;
-            DriveRuntime(_fastTraversal.IsActive);
+            if (!DriveRuntime(_fastTraversal.IsActive) || _runtime == null || _host == null)
+            {
+                return false;
+            }
             CaptureDialogueCheckpoint();
             var advanced = _host.DialogueSerial != previousSerial ||
                            _runtime.BlockReason == BurikoBlockReason.Completed || skippedTimedWait;
@@ -855,8 +983,13 @@ namespace Higurashi.IOS.Runtime
             return true;
         }
 
-        private void DriveRuntime(bool skipTimedWaits)
+        private bool DriveRuntime(bool skipTimedWaits)
         {
+            if (_runtime == null || _host == null)
+            {
+                return false;
+            }
+
             for (var boundaryCount = 0; boundaryCount < 1000; boundaryCount++)
             {
                 var completedFragmentId = -1;
@@ -866,9 +999,22 @@ namespace Higurashi.IOS.Runtime
                     UpdateEndrollMode();
                 }
 
+                if (_runtime.BlockReason == BurikoBlockReason.Faulted)
+                {
+                    var fault = FormatRuntimeFault();
+                    _fastTraversal.Stop();
+                    if (_titleCheckpoint == null)
+                    {
+                        AbandonFailedInitialization(fault);
+                        return false;
+                    }
+                    _runtimeStatus = fault;
+                    return true;
+                }
+
                 if (TryRestoreTipsLibraryBeforeFlowTransition())
                 {
-                    return;
+                    return true;
                 }
 
                 if (TryRedirectUnexpectedChapterPreviewToTitle())
@@ -945,35 +1091,32 @@ namespace Higurashi.IOS.Runtime
                     _pendingFragment50ContinuationAutoSave = false;
                 }
 
-                if (_tipsLibraryReturnCheckpoint != null &&
-                    (_host.ConsumeTipReturnRequest() ||
-                     _runtime.CallDepth <= _tipsLibraryReturnCallDepth ||
-                     _host.TitleVisible ||
-                     // Some episode flows enter the chapter-opening preview
-                     // immediately after a content script returns. The PC
-                     // content browser must still regain control at that
-                     // boundary instead of exposing the opening screen.
-                     _host.ChapterPreviewVisible ||
-                     _runtime.BlockReason == BurikoBlockReason.Completed))
+                if (_session.ShouldRestoreTipsLibrary(
+                        _runtime.CallDepth,
+                        _tipsLibraryReturnCheckpoint != null && _host.ConsumeTipReturnRequest(),
+                        _host.TitleVisible,
+                        _host.ChapterPreviewVisible,
+                        _runtime.BlockReason == BurikoBlockReason.Completed))
                 {
                     RestoreTipsLibraryReturnState();
-                    return;
+                    return true;
                 }
 
-                if (_bonusContentReturnCheckpoint != null &&
-                    (_runtime.CallDepth <= _bonusContentReturnCallDepth ||
-                     _host.TitleVisible ||
-                     _runtime.BlockReason == BurikoBlockReason.Completed))
+                if (_session.ShouldRestoreBonusContent(
+                        _runtime.CallDepth,
+                        _host.TitleVisible,
+                        _runtime.BlockReason == BurikoBlockReason.Completed))
                 {
                     RestoreCheckpoint(_bonusContentReturnCheckpoint);
                     _bonusContentReturnCheckpoint = null;
+                    _bonusContentReturnCallDepth = 0;
                     ClearTimelineForBoundary();
                     CloseAllModals();
                     _extrasVisible = true;
                     SuppressInput();
                     HigurashiDiagnosticLog.Info("Bonus",
                         "Returned to extras after " + BonusContentScript);
-                    return;
+                    return true;
                 }
 
                 if (_runtime.BlockReason == BurikoBlockReason.WaitForTime && skipTimedWaits)
@@ -993,15 +1136,16 @@ namespace Higurashi.IOS.Runtime
                     if (_titleCheckpoint == null)
                     {
                         AbandonFailedInitialization(fault);
-                        return;
+                        return false;
                     }
                     _runtimeStatus = fault;
                 }
-                return;
+                return true;
             }
 
             _runtimeStatus = "Runtime exceeded its interactive-boundary budget.";
             _fastTraversal.Stop();
+            return _runtime != null && _host != null;
         }
 
         private bool TryRecoverEpisodeEightFragmentContinuation()
@@ -2287,7 +2431,10 @@ namespace Higurashi.IOS.Runtime
                 _suppressInputUntilFrame = Time.frameCount + 2;
                 HigurashiDiagnosticLog.Info("Bonus",
                     "Started " + BonusContentScript + " " + RuntimeLocation());
-                DriveRuntime(false);
+                if (!DriveRuntime(false))
+                {
+                    return;
+                }
                 CaptureDialogueCheckpoint();
             }
             catch (Exception exception)
@@ -2325,7 +2472,10 @@ namespace Higurashi.IOS.Runtime
             ResetStoryChoiceState();
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
-            DriveRuntime(false);
+            if (!DriveRuntime(false))
+            {
+                return;
+            }
             CaptureDialogueCheckpoint();
             _showHelpWhenGameplayStarts = PlayerPrefs.GetInt(HelpSeenKey, 0) == 0;
         }
@@ -2345,7 +2495,10 @@ namespace Higurashi.IOS.Runtime
             HigurashiDiagnosticLog.Info("Fragment",
                 "Opened fragment list read=" +
                 _runtime.Memory.GetLocalFlag("LFragmentRead") + " " + RuntimeLocation());
-            DriveRuntime(false);
+            if (!DriveRuntime(false))
+            {
+                return;
+            }
             CaptureDialogueCheckpoint();
         }
 
@@ -2370,7 +2523,10 @@ namespace Higurashi.IOS.Runtime
             HigurashiDiagnosticLog.Info("Fragment",
                 "Closed fragment list read=" +
                 _runtime.Memory.GetLocalFlag("LFragmentRead") + " " + RuntimeLocation());
-            DriveRuntime(false);
+            if (!DriveRuntime(false))
+            {
+                return;
+            }
             CaptureDialogueCheckpoint();
         }
 
@@ -2427,7 +2583,10 @@ namespace Higurashi.IOS.Runtime
                 " read=" + _runtime.Memory.GetLocalFlag("LFragmentRead") + " page=" +
                 _runtime.Memory.GetLocalFlag("LFragmentPage") +
                 " clearedFragmentAudio=true " + RuntimeLocation());
-            DriveRuntime(false);
+            if (!DriveRuntime(false))
+            {
+                return;
+            }
             CaptureDialogueCheckpoint();
         }
 
@@ -2460,7 +2619,10 @@ namespace Higurashi.IOS.Runtime
 
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
-            DriveRuntime(false);
+            if (!DriveRuntime(false))
+            {
+                return;
+            }
             CaptureDialogueCheckpoint();
         }
 
@@ -2524,7 +2686,10 @@ namespace Higurashi.IOS.Runtime
                 // resuming the script here would skip that screen and enter the
                 // next chapter.
                 _runtime.ResumeInput();
-                DriveRuntime(false);
+                if (!DriveRuntime(false))
+                {
+                    return;
+                }
             }
             SuppressInput();
             HigurashiDiagnosticLog.Info("TIPS",
@@ -2570,12 +2735,19 @@ namespace Higurashi.IOS.Runtime
                 "Started script=" + scriptName + " session=" + _tipSessionId +
                 " standalone=" + _host.TipsLibraryStandalone);
             _suppressInputUntilFrame = Time.frameCount + 2;
-            DriveRuntime(false);
+            if (!DriveRuntime(false))
+            {
+                return;
+            }
             CaptureDialogueCheckpoint();
         }
 
         private void SelectChoice(int index)
         {
+            if (_runtime == null || _host == null)
+            {
+                return;
+            }
             var openingChoice = _host.IsOpeningChoice;
             var consoleChoiceMenu = _host.IsConsoleChoiceMenu;
             var badEndingChoice = !openingChoice && !consoleChoiceMenu &&
@@ -2595,7 +2767,10 @@ namespace Higurashi.IOS.Runtime
             }
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
-            DriveRuntime(false);
+            if (!DriveRuntime(false))
+            {
+                return;
+            }
             if (openingChoice)
             {
                 SaveOpeningPreference();
@@ -2617,7 +2792,10 @@ namespace Higurashi.IOS.Runtime
 
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
-            DriveRuntime(false);
+            if (!DriveRuntime(false))
+            {
+                return;
+            }
             SaveOpeningPreference();
         }
 
@@ -2803,6 +2981,7 @@ namespace Higurashi.IOS.Runtime
         /// </summary>
         private void RecoverInterruptedSaveFiles()
         {
+            string[] files;
             try
             {
                 var directory = Path.Combine(Application.persistentDataPath, "Saves");
@@ -2810,17 +2989,20 @@ namespace Higurashi.IOS.Runtime
                 {
                     return;
                 }
+                files = Directory.GetFiles(directory);
+            }
+            catch (Exception exception)
+            {
+                HigurashiDiagnosticLog.Warning("SaveIO",
+                    "Interrupted-save scan failed: " + exception.Message);
+                return;
+            }
 
-                var leftovers = new List<string>();
-                leftovers.AddRange(Directory.GetFiles(directory, "slot-*.hgs" + SaveFileReplacer.BackupSuffix));
-                leftovers.AddRange(Directory.GetFiles(directory, "slot-*.hgs" + SaveFileReplacer.TemporarySuffix));
-                for (var i = 0; i < leftovers.Count; i++)
+            var targets = SaveFileReplacer.ExtractRecoverableTargets(files);
+            SaveFileReplacer.RecoverInterruptedSlots(
+                targets,
+                onRecovered: (target, recovery) =>
                 {
-                    var leftover = leftovers[i];
-                    var target = leftover.EndsWith(SaveFileReplacer.BackupSuffix, StringComparison.Ordinal)
-                        ? leftover.Substring(0, leftover.Length - SaveFileReplacer.BackupSuffix.Length)
-                        : leftover.Substring(0, leftover.Length - SaveFileReplacer.TemporarySuffix.Length);
-                    var recovery = SaveFileReplacer.RecoverInterrupted(target);
                     if (recovery.RestoredBackup || recovery.RemovedTemporary)
                     {
                         HigurashiDiagnosticLog.Info("SaveIO",
@@ -2828,13 +3010,18 @@ namespace Higurashi.IOS.Runtime
                             " restoredBackup=" + recovery.RestoredBackup +
                             " removedTemp=" + recovery.RemovedTemporary);
                     }
-                }
-            }
-            catch (Exception exception)
-            {
-                HigurashiDiagnosticLog.Warning("SaveIO",
-                    "Interrupted-save recovery failed: " + exception.Message);
-            }
+                },
+                onError: (target, exception) =>
+                {
+                    HigurashiDiagnosticLog.Warning("SaveIO",
+                        "Interrupted-save recovery failed slot=" + Path.GetFileName(target) +
+                        " " + exception.Message);
+                });
+        }
+
+        private void DeleteSaveSlot(int slot)
+        {
+            SaveFileReplacer.DeleteSlot(SaveSlotPath(slot));
         }
 
         private void WriteSaveGame(

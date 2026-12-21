@@ -803,13 +803,16 @@ namespace Higurashi.IOS.Runtime
 
         private void ResolveChapterPreview(bool start)
         {
-            if (!_host.ResolveChapterPreview(start, _runtime.Memory))
+            if (_runtime == null || _host == null || !_host.ResolveChapterPreview(start, _runtime.Memory))
             {
                 return;
             }
             _runtime.ResumeInput();
             SuppressInput();
-            DriveRuntime(false);
+            if (!DriveRuntime(false))
+            {
+                return;
+            }
             CaptureDialogueCheckpoint();
         }
 
@@ -1198,7 +1201,10 @@ namespace Higurashi.IOS.Runtime
                     " chapterIndex=" + chapterIndex);
                 CloseAllModals();
                 SuppressInput();
-                DriveRuntime(false);
+                if (!DriveRuntime(false))
+                {
+                    return;
+                }
                 CaptureDialogueCheckpoint();
             }
             catch (Exception exception)
@@ -2140,7 +2146,7 @@ namespace Higurashi.IOS.Runtime
                 {
                     try
                     {
-                        File.Delete(SaveSlotPath(slot));
+                        DeleteSaveSlot(slot);
                         HigurashiDiagnosticLog.Info("Save",
                             "Deleted slot=" + slot + " kind=" + SaveKind(slot));
                         ShowToast(slot == LatestSaveSlot
@@ -2741,7 +2747,7 @@ namespace Higurashi.IOS.Runtime
                     packNameWidth, header.height),
                 HigurashiActiveChapter.Profile.DataPackFileName, _importDetailRightStyle);
 
-            var initStatusVisible = _initializationAttempted && !_reimportPending;
+            var initStatusVisible = _startupLifecycle.IsInitializationStatusVisible;
             var status = initStatusVisible ? _runtimeStatus : _dataPack.Status;
             var progress = initStatusVisible ? 1f : Mathf.Clamp01(_dataPack.Progress);
             var stage = ImportStage(status, progress, _dataPack.IsRunning, initStatusVisible);

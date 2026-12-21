@@ -124,7 +124,10 @@ internal static class Program
             SaveFileReplacerRecoversInterruptedCommitsWithoutDestroyingValidSaves,
             ReturnToTitleSavePolicyRespectsSettingAndNeverHidesFailedSave,
             DataPackInstallInspectorDetectsMissingIncompleteAndReadyInstalls,
-            QuickLoadCandidatePolicySkipsUnreadableSlotsAndKeepsLatestPriority
+            QuickLoadCandidatePolicySkipsUnreadableSlotsAndKeepsLatestPriority,
+            StartupLifecycleControllerPreservesInitialFaultAndGatesReimportWithoutRetryLoop,
+            RuntimeSessionOverlayStateClearsAllStaleCheckpointsAcrossFaultAndReimport,
+            SaveFileReplacerSafeDeletePreventsOldBackupResurrectionAndIsolatesRecovery
         };
 
         foreach (var test in tests)
@@ -4654,6 +4657,253 @@ internal static class Program
         Equal("101,102,0", string.Join(",", tie.Candidates));
         var quickFallback = QuickLoadCandidatePolicy.LoadedFallbackToast(102, 101);
         True(quickFallback.Contains("快速存档 2") && quickFallback.Contains("快速存档 1"));
+    }
+
+    private static void StartupLifecycleControllerPreservesInitialFaultAndGatesReimportWithoutRetryLoop()
+    {
+        var lifecycle = new StartupLifecycleController();
+        True(lifecycle.ShouldInitializeOnUpdate(false, false, true));
+        True(!lifecycle.ShouldInitializeOnUpdate(false, true, true));
+
+        // 1. Synchronous startup Faulted: first abandonment records root-cause VM fault;
+        // a second call with no live runtime/host MUST NOT overwrite the original fault.
+        lifecycle.BeginInitialization();
+        True(lifecycle.IsInitializationStatusVisible);
+        True(lifecycle.TryRecordAbandonment("Buriko runtime fault at init:12\nFileNotFoundException: flow.mg", true));
+        True(lifecycle.InitializationFailed);
+        True(lifecycle.InitializationAttempted);
+        True(!lifecycle.ShouldInitializeOnUpdate(false, false, true));
+
+        True(!lifecycle.TryRecordAbandonment("Runtime initialization failed: System.NullReferenceException", false));
+        True(lifecycle.RuntimeStatus.Contains("Buriko runtime fault at init:12"));
+        True(!lifecycle.RuntimeStatus.Contains("NullReferenceException"));
+
+        // 2. Re-import selection hides stale init status while import runs or fails,
+        // never triggering per-frame auto-retry until a replacement pack actually succeeds.
+        lifecycle.OnReimportSelectionStarted();
+        True(lifecycle.ReimportPending);
+        True(!lifecycle.IsInitializationStatusVisible);
+        True(!lifecycle.TryConsumeCompletedReimport(true, false));
+        True(!lifecycle.TryConsumeCompletedReimport(false, false));
+        True(!lifecycle.ShouldInitializeOnUpdate(false, false, true));
+
+        // 3. Replacement pack finishes full verification -> unlocks single re-init attempt.
+        True(lifecycle.TryConsumeCompletedReimport(false, true));
+        True(!lifecycle.InitializationFailed);
+        True(!lifecycle.InitializationAttempted);
+        True(!lifecycle.ReimportPending);
+        True(lifecycle.ShouldInitializeOnUpdate(false, false, true));
+
+        // 4. Subsequent startup succeeds -> Ready, then mid-game fault triggers re-import cleanly.
+        lifecycle.BeginInitialization();
+        lifecycle.MarkReady();
+        Equal("Ready", lifecycle.RuntimeStatus);
+        True(!lifecycle.InitializationFailed);
+        True(lifecycle.TryRecordAbandonment("Buriko runtime fault at onik_002:44", true));
+        True(lifecycle.InitializationFailed);
+        True(lifecycle.RuntimeStatus.Contains("onik_002:44"));
+    }
+
+    private static void RuntimeSessionOverlayStateClearsAllStaleCheckpointsAcrossFaultAndReimport()
+    {
+        var session = new RuntimeSessionOverlayState<string, string>();
+        var timeline = new CheckpointTimeline<string>(16, preserveFirst: true);
+        var badEnding = new BadEndingTrackingState();
+        var chapterAutoSave = new ChapterCompletionAutoSaveTracker();
+
+        // Scenario A: Fault during TIPS reading (call depth 1) -> reset -> new VM at depth 1
+        // must NEVER treat the old TIPS return checkpoint as eligible.
+        session.TitleCheckpoint = "title-old";
+        session.TipsLibraryReturnCheckpoint = "tips-list-old";
+        session.TipsLibraryReturnCallDepth = 1;
+        session.TipsSuspendedTimeline = "suspended-main-timeline";
+        session.StandaloneTipsTitleCheckpoint = "standalone-title-old";
+        session.TipSessionId = 4;
+        True(session.ShouldRestoreTipsLibrary(1, false, false, false, false));
+
+        // Scenario B: Fault during bonus content (call depth 1), bad-ending choice,
+        // and EP08 fragment 50 continuation.
+        session.BonusContentReturnCheckpoint = "extras-old";
+        session.BonusContentReturnCallDepth = 1;
+        session.StoryChoiceCheckpoint = "choice-old";
+        session.LastStoryChoiceRefusalKey = "refusal-old";
+        session.ActiveFragmentId = 50;
+        session.FragmentSessionId = 7;
+        session.PendingFragment50ContinuationAutoSave = true;
+        session.TimelineChapterNumber = 7;
+        session.TimelineScope = TimelineScope.Fragment(7, 50, 7);
+        session.CapturedDialogueSerial = 99;
+        session.DialoguesSinceAutoSave = 11;
+        timeline.Push("frag50-line1");
+        badEnding.OnStoryChoiceCaptured("hima_003_03", 10);
+        badEnding.OnChoiceSelected(true);
+        badEnding.Update("hima_badend", true, false, out _, out _, out _, out _);
+        True(badEnding.BadEndingPlaybackActive);
+        chapterAutoSave.Restore(3);
+
+        True(session.ShouldRestoreBonusContent(1, false, false));
+
+        // Centralized transient reset (as executed by AbandonFailedInitialization & InitializeRuntime).
+        session.ResetAll();
+        timeline.Clear();
+        badEnding.ResetAll();
+        chapterAutoSave.ResetForNewStoryLifecycle();
+
+        // New VM starts at depth 1: zero stale return eligibility across all four scenarios.
+        Equal(null, session.TitleCheckpoint);
+        Equal(null, session.TipsLibraryReturnCheckpoint);
+        Equal(0, session.TipsLibraryReturnCallDepth);
+        Equal(null, session.TipsSuspendedTimeline);
+        Equal(null, session.StandaloneTipsTitleCheckpoint);
+        Equal(null, session.BonusContentReturnCheckpoint);
+        Equal(0, session.BonusContentReturnCallDepth);
+        Equal(null, session.StoryChoiceCheckpoint);
+        Equal(string.Empty, session.LastStoryChoiceRefusalKey);
+        Equal(-1, session.ActiveFragmentId);
+        Equal(0, session.FragmentSessionId);
+        Equal(0, session.TipSessionId);
+        True(!session.PendingFragment50ContinuationAutoSave);
+        Equal(-1, session.TimelineChapterNumber);
+        Equal(default(TimelineScope), session.TimelineScope);
+        Equal(0, session.CapturedDialogueSerial);
+        Equal(0, session.DialoguesSinceAutoSave);
+        Equal(0, timeline.Count);
+        True(!badEnding.BadEndingChoiceSelected);
+        True(!badEnding.BadEndingPlaybackActive);
+        True(!badEnding.BadEndingDecisionVisible);
+        Equal(-1, chapterAutoSave.SavedChapter);
+
+        True(!session.ShouldRestoreTipsLibrary(1, true, true, true, true));
+        True(!session.ShouldRestoreBonusContent(1, true, true));
+    }
+
+    private sealed class PathFaultSaveFiles : ISaveFileOperations
+    {
+        private readonly HashSet<string> _failDeletes;
+        private readonly HashSet<string> _failMoves;
+
+        public PathFaultSaveFiles(IEnumerable<string> failDeletes = null, IEnumerable<string> failMoves = null)
+        {
+            _failDeletes = new HashSet<string>(failDeletes ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            _failMoves = new HashSet<string>(failMoves ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+        }
+
+        public bool Exists(string path) => File.Exists(path);
+
+        public void Delete(string path)
+        {
+            if (_failDeletes.Contains(path))
+            {
+                throw new IOException("injected delete failure: " + Path.GetFileName(path));
+            }
+            File.Delete(path);
+        }
+
+        public void Move(string source, string destination)
+        {
+            if (_failMoves.Contains(source) || _failMoves.Contains(destination))
+            {
+                throw new IOException("injected move failure: " + Path.GetFileName(source));
+            }
+            File.Move(source, destination);
+        }
+    }
+
+    private static void SaveFileReplacerSafeDeletePreventsOldBackupResurrectionAndIsolatesRecovery()
+    {
+        var directory = NewIsolatedTestDirectory("safe-delete");
+        try
+        {
+            var slot1 = Path.Combine(directory, "slot-1.hgs");
+            var slot1Tmp = SaveFileReplacer.TemporaryPathFor(slot1);
+            var slot1Bak = SaveFileReplacer.BackupPathFor(slot1);
+            var slot2 = Path.Combine(directory, "slot-2.hgs");
+            var slot2Bak = SaveFileReplacer.BackupPathFor(slot2);
+            var slot1Archive = slot1 + ".invalid-638000.bak";
+
+            // 1. Codex repro: overwrite old -> new succeeds, .bak delete fails leaving old in .bak.
+            // Safe DeleteSlot removes .bak, .tmp, and .hgs; restart NEVER resurrects old.
+            File.WriteAllText(slot1, "old");
+            File.WriteAllText(slot1Tmp, "new");
+            File.WriteAllText(slot2, "other-slot");
+            File.WriteAllText(slot1Archive, "diagnostic-archive");
+            SaveFileReplacer.Commit(slot1Tmp, slot1, new FaultInjectingSaveFiles(failBackupDelete: true));
+            Equal("new", File.ReadAllText(slot1));
+            Equal("old", File.ReadAllText(slot1Bak));
+
+            SaveFileReplacer.DeleteSlot(slot1);
+            True(!File.Exists(slot1) && !File.Exists(slot1Bak) && !File.Exists(slot1Tmp));
+            // Unrelated slots and .invalid-*.bak archives remain untouched.
+            Equal("other-slot", File.ReadAllText(slot2));
+            Equal("diagnostic-archive", File.ReadAllText(slot1Archive));
+
+            // Simulate consecutive restarts -> old MUST NOT resurrect.
+            for (var restart = 0; restart < 2; restart++)
+            {
+                var targets = SaveFileReplacer.ExtractRecoverableTargets(Directory.GetFiles(directory));
+                Equal(0, targets.Count);
+                SaveFileReplacer.RecoverInterruptedSlots(targets);
+                True(!File.Exists(slot1));
+            }
+
+            // 2. If deleting .bak fails during explicit DeleteSlot, abort BEFORE deleting
+            // the live .hgs so the live save is preserved cleanly and caller shows failure.
+            File.WriteAllText(slot1, "new");
+            File.WriteAllText(slot1Bak, "old");
+            var deleteFailed = false;
+            try
+            {
+                SaveFileReplacer.DeleteSlot(slot1, new PathFaultSaveFiles(failDeletes: new[] { slot1Bak }));
+            }
+            catch (IOException)
+            {
+                deleteFailed = true;
+            }
+            True(deleteFailed);
+            Equal("new", File.ReadAllText(slot1));
+            Equal("old", File.ReadAllText(slot1Bak));
+
+            // 3. Normal delete (no sidecars) succeeds cleanly.
+            SaveFileReplacer.DeleteSlot(slot2);
+            True(!File.Exists(slot2));
+
+            // 4. Per-slot exception isolation in RecoverInterruptedSlots:
+            // slot-101 recovery fails, but slot-102 interrupted write STILL recovers cleanly,
+            // and .invalid-*.bak is never treated as a recovery target.
+            var slot101 = Path.Combine(directory, "slot-101.hgs");
+            var slot101Bak = SaveFileReplacer.BackupPathFor(slot101);
+            var slot102 = Path.Combine(directory, "slot-102.hgs");
+            var slot102Bak = SaveFileReplacer.BackupPathFor(slot102);
+            var slot102Tmp = SaveFileReplacer.TemporaryPathFor(slot102);
+            File.WriteAllText(slot101Bak, "broken-slot-101");
+            File.WriteAllText(slot102Bak, "interrupted-slot-102");
+            File.WriteAllText(slot102Tmp, "partial-slot-102");
+
+            var discovered = SaveFileReplacer.ExtractRecoverableTargets(Directory.GetFiles(directory));
+            True(discovered.Contains(slot101));
+            True(discovered.Contains(slot102));
+            True(!discovered.Any(path => path.Contains("invalid-638000")));
+
+            var errors = new List<string>();
+            var recovered = new List<string>();
+            SaveFileReplacer.RecoverInterruptedSlots(
+                discovered,
+                new PathFaultSaveFiles(failMoves: new[] { slot101Bak }),
+                onRecovered: (t, r) => { if (r.RestoredBackup) recovered.Add(t); },
+                onError: (t, _) => errors.Add(t));
+
+            Equal(1, errors.Count);
+            Equal(slot101, errors[0]);
+            True(recovered.Contains(slot102));
+            Equal("interrupted-slot-102", File.ReadAllText(slot102));
+            True(!File.Exists(slot102Bak) && !File.Exists(slot102Tmp));
+            Equal("broken-slot-101", File.ReadAllText(slot101Bak));
+            Equal("diagnostic-archive", File.ReadAllText(slot1Archive));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
     }
 
     private sealed class DictionaryScriptRepository : IBurikoScriptRepository

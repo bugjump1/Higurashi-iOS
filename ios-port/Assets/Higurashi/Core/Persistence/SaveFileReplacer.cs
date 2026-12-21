@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Higurashi.IOS.Persistence
@@ -195,6 +196,141 @@ namespace Higurashi.IOS.Persistence
             }
 
             return new SaveRecoveryResult(restored, removedTemporary);
+        }
+
+        /// <summary>
+        /// Explicitly deletes a save slot together with its exact backup and
+        /// temporary sidecars (<c>.hgs.bak</c>, <c>.hgs.tmp</c>). Sidecars are
+        /// removed first so a failed backup cleanup aborts BEFORE touching the
+        /// live save file, ensuring an old backup can never resurrect after a
+        /// restart while leaving unrelated slots and archive backups untouched.
+        /// </summary>
+        public static void DeleteSlot(string targetPath, ISaveFileOperations files = null)
+        {
+            if (string.IsNullOrEmpty(targetPath))
+            {
+                throw new ArgumentException("A target path is required.", nameof(targetPath));
+            }
+
+            files = files ?? SystemSaveFileOperations.Instance;
+            var backupPath = BackupPathFor(targetPath);
+            var temporaryPath = TemporaryPathFor(targetPath);
+
+            if (files.Exists(backupPath))
+            {
+                files.Delete(backupPath);
+                if (files.Exists(backupPath))
+                {
+                    throw new IOException("Unable to delete save backup: " + backupPath);
+                }
+            }
+
+            if (files.Exists(temporaryPath))
+            {
+                files.Delete(temporaryPath);
+                if (files.Exists(temporaryPath))
+                {
+                    throw new IOException("Unable to delete temporary save: " + temporaryPath);
+                }
+            }
+
+            if (files.Exists(targetPath))
+            {
+                files.Delete(targetPath);
+                if (files.Exists(targetPath))
+                {
+                    throw new IOException("Unable to delete save file: " + targetPath);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Extracts deduplicated exact <c>slot-*.hgs</c> target paths from a
+        /// directory listing that have a <c>.hgs.bak</c> or <c>.hgs.tmp</c>
+        /// sidecar, deliberately ignoring diagnostic backups such as
+        /// <c>slot-1.hgs.invalid-*.bak</c>.
+        /// </summary>
+        public static List<string> ExtractRecoverableTargets(IEnumerable<string> filePaths)
+        {
+            var targets = new List<string>();
+            if (filePaths == null)
+            {
+                return targets;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var filePath in filePaths)
+            {
+                if (string.IsNullOrEmpty(filePath))
+                {
+                    continue;
+                }
+
+                string target = null;
+                if (filePath.EndsWith(".hgs" + BackupSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    target = filePath.Substring(0, filePath.Length - BackupSuffix.Length);
+                }
+                else if (filePath.EndsWith(".hgs" + TemporarySuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    target = filePath.Substring(0, filePath.Length - TemporarySuffix.Length);
+                }
+
+                if (target == null)
+                {
+                    continue;
+                }
+
+                var fileName = Path.GetFileName(target);
+                if (string.IsNullOrEmpty(fileName) ||
+                    !fileName.StartsWith("slot-", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (seen.Add(target))
+                {
+                    targets.Add(target);
+                }
+            }
+
+            return targets;
+        }
+
+        /// <summary>
+        /// Recovers each candidate target slot with per-slot exception isolation
+        /// so a failure on one slot never blocks recovery of the remaining slots.
+        /// </summary>
+        public static void RecoverInterruptedSlots(
+            IEnumerable<string> targetPaths,
+            ISaveFileOperations files = null,
+            Action<string, SaveRecoveryResult> onRecovered = null,
+            Action<string, Exception> onError = null)
+        {
+            if (targetPaths == null)
+            {
+                return;
+            }
+
+            files = files ?? SystemSaveFileOperations.Instance;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var target in targetPaths)
+            {
+                if (string.IsNullOrEmpty(target) || !seen.Add(target))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var result = RecoverInterrupted(target, files);
+                    onRecovered?.Invoke(target, result);
+                }
+                catch (Exception exception)
+                {
+                    onError?.Invoke(target, exception);
+                }
+            }
         }
 
         private static bool TryDelete(ISaveFileOperations files, string path)
