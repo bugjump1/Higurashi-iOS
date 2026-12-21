@@ -38,6 +38,8 @@ namespace Higurashi.IOS.Runtime
         // save path mirrors its current state here, so Continue and quick load
         // always have one unambiguous latest save to use.
         private const int LatestSaveSlot = 1;
+        private static readonly Func<bool> DataPackInstalledProbe =
+            () => DataPackImportService.IsInstalled(Application.persistentDataPath);
         private readonly FastTraversalController _fastTraversal = new FastTraversalController(10f);
         private readonly AutoPlaybackController _autoPlayback = new AutoPlaybackController();
         private readonly StartupLifecycleController _startupLifecycle = new StartupLifecycleController();
@@ -354,7 +356,8 @@ namespace Higurashi.IOS.Runtime
             if (_startupLifecycle.ShouldInitializeOnUpdate(
                     _runtime != null,
                     _dataPack.IsRunning,
-                    DataPackImportService.IsInstalled(Application.persistentDataPath)))
+                    _dataPack.LastImportSucceeded,
+                    DataPackInstalledProbe))
             {
                 InitializeRuntime();
             }

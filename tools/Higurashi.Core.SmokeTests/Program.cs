@@ -126,6 +126,7 @@ internal static class Program
             DataPackInstallInspectorDetectsMissingIncompleteAndReadyInstalls,
             QuickLoadCandidatePolicySkipsUnreadableSlotsAndKeepsLatestPriority,
             StartupLifecycleControllerPreservesInitialFaultAndGatesReimportWithoutRetryLoop,
+            StartupLifecycleControllerShortCircuitsInstallProbeAcrossRunningIdleAndImportFrames,
             RuntimeSessionOverlayStateClearsAllStaleCheckpointsAcrossFaultAndReimport,
             SaveFileReplacerSafeDeletePreventsOldBackupResurrectionAndIsolatesRecovery
         };
@@ -4662,8 +4663,9 @@ internal static class Program
     private static void StartupLifecycleControllerPreservesInitialFaultAndGatesReimportWithoutRetryLoop()
     {
         var lifecycle = new StartupLifecycleController();
-        True(lifecycle.ShouldInitializeOnUpdate(false, false, true));
-        True(!lifecycle.ShouldInitializeOnUpdate(false, true, true));
+        True(!lifecycle.ShouldInitializeOnUpdate(false, false, false, () => true));
+        True(lifecycle.ShouldInitializeOnUpdate(false, false, true, () => true));
+        True(!lifecycle.ShouldInitializeOnUpdate(false, true, true, () => true));
 
         // 1. Synchronous startup Faulted: first abandonment records root-cause VM fault;
         // a second call with no live runtime/host MUST NOT overwrite the original fault.
@@ -4672,7 +4674,7 @@ internal static class Program
         True(lifecycle.TryRecordAbandonment("Buriko runtime fault at init:12\nFileNotFoundException: flow.mg", true));
         True(lifecycle.InitializationFailed);
         True(lifecycle.InitializationAttempted);
-        True(!lifecycle.ShouldInitializeOnUpdate(false, false, true));
+        True(!lifecycle.ShouldInitializeOnUpdate(false, false, true, () => true));
 
         True(!lifecycle.TryRecordAbandonment("Runtime initialization failed: System.NullReferenceException", false));
         True(lifecycle.RuntimeStatus.Contains("Buriko runtime fault at init:12"));
@@ -4685,14 +4687,14 @@ internal static class Program
         True(!lifecycle.IsInitializationStatusVisible);
         True(!lifecycle.TryConsumeCompletedReimport(true, false));
         True(!lifecycle.TryConsumeCompletedReimport(false, false));
-        True(!lifecycle.ShouldInitializeOnUpdate(false, false, true));
+        True(!lifecycle.ShouldInitializeOnUpdate(false, false, true, () => true));
 
         // 3. Replacement pack finishes full verification -> unlocks single re-init attempt.
         True(lifecycle.TryConsumeCompletedReimport(false, true));
         True(!lifecycle.InitializationFailed);
         True(!lifecycle.InitializationAttempted);
         True(!lifecycle.ReimportPending);
-        True(lifecycle.ShouldInitializeOnUpdate(false, false, true));
+        True(lifecycle.ShouldInitializeOnUpdate(false, false, true, () => true));
 
         // 4. Subsequent startup succeeds -> Ready, then mid-game fault triggers re-import cleanly.
         lifecycle.BeginInitialization();
@@ -4702,6 +4704,107 @@ internal static class Program
         True(lifecycle.TryRecordAbandonment("Buriko runtime fault at onik_002:44", true));
         True(lifecycle.InitializationFailed);
         True(lifecycle.RuntimeStatus.Contains("onik_002:44"));
+    }
+
+    private static void StartupLifecycleControllerShortCircuitsInstallProbeAcrossRunningIdleAndImportFrames()
+    {
+        var probeCalls = 0;
+        var fileExistsCalls = 0;
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine("GameData", "manifest.json"),
+            Path.Combine("GameData", "StreamingAssets", "CompiledScripts", "init.mg")
+        };
+
+        bool CountedInstallProbe()
+        {
+            probeCalls++;
+            return DataPackInstallInspector.Inspect("GameData", path =>
+            {
+                fileExistsCalls++;
+                return existing.Contains(path);
+            }) == DataPackInstallState.Ready;
+        }
+
+        var lifecycle = new StartupLifecycleController();
+
+        // 1. Idle on import screen before any import completes (60 frames): 0 probes.
+        for (var f = 0; f < 60; f++)
+        {
+            True(!lifecycle.ShouldInitializeOnUpdate(
+                hasLiveRuntime: false,
+                isImportRunning: false,
+                lastImportSucceeded: false,
+                checkInstalled: CountedInstallProbe));
+        }
+        Equal(0, probeCalls);
+        Equal(0, fileExistsCalls);
+
+        // 2. Import actively running (60 frames): 0 probes.
+        for (var f = 0; f < 60; f++)
+        {
+            True(!lifecycle.ShouldInitializeOnUpdate(
+                hasLiveRuntime: false,
+                isImportRunning: true,
+                lastImportSucceeded: true,
+                checkInstalled: CountedInstallProbe));
+        }
+        Equal(0, probeCalls);
+        Equal(0, fileExistsCalls);
+
+        // 3. Import just succeeded -> probes exactly once, then initializes.
+        True(lifecycle.ShouldInitializeOnUpdate(
+            hasLiveRuntime: false,
+            isImportRunning: false,
+            lastImportSucceeded: true,
+            checkInstalled: CountedInstallProbe));
+        Equal(1, probeCalls);
+        True(fileExistsCalls > 0);
+        var afterFirstInitFileCalls = fileExistsCalls;
+
+        // 4. Normal running gameplay (60 frames, even with lastImportSucceeded still true): 0 probes.
+        lifecycle.BeginInitialization();
+        lifecycle.MarkReady();
+        for (var f = 0; f < 60; f++)
+        {
+            True(!lifecycle.ShouldInitializeOnUpdate(
+                hasLiveRuntime: true,
+                isImportRunning: false,
+                lastImportSucceeded: true,
+                checkInstalled: CountedInstallProbe));
+        }
+        Equal(1, probeCalls);
+        Equal(afterFirstInitFileCalls, fileExistsCalls);
+
+        // 5. Failed startup waiting for player to re-import (60 frames): 0 probes.
+        True(lifecycle.TryRecordAbandonment("fault", true));
+        for (var f = 0; f < 60; f++)
+        {
+            True(!lifecycle.ShouldInitializeOnUpdate(
+                hasLiveRuntime: false,
+                isImportRunning: false,
+                lastImportSucceeded: true,
+                checkInstalled: CountedInstallProbe));
+        }
+        Equal(1, probeCalls);
+        Equal(afterFirstInitFileCalls, fileExistsCalls);
+
+        // 6. Re-import completes -> probes once and allows exactly one restart.
+        lifecycle.OnReimportSelectionStarted();
+        True(lifecycle.TryConsumeCompletedReimport(false, true));
+        True(lifecycle.ShouldInitializeOnUpdate(
+            hasLiveRuntime: false,
+            isImportRunning: false,
+            lastImportSucceeded: true,
+            checkInstalled: CountedInstallProbe));
+        Equal(2, probeCalls);
+        lifecycle.BeginInitialization();
+        True(!lifecycle.ShouldInitializeOnUpdate(
+            hasLiveRuntime: false,
+            isImportRunning: false,
+            lastImportSucceeded: true,
+            checkInstalled: CountedInstallProbe));
+        Equal(2, probeCalls);
     }
 
     private static void RuntimeSessionOverlayStateClearsAllStaleCheckpointsAcrossFaultAndReimport()

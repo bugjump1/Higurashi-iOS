@@ -79,15 +79,31 @@ namespace Higurashi.IOS.Playback
             return true;
         }
 
-        public bool ShouldInitializeOnUpdate(
+        public bool CanInitializeOnUpdate(
             bool hasLiveRuntime,
             bool isImportRunning,
-            bool isDataPackInstalled)
+            bool lastImportSucceeded)
         {
             return !hasLiveRuntime &&
                    !InitializationAttempted &&
                    !isImportRunning &&
-                   isDataPackInstalled;
+                   lastImportSucceeded;
+        }
+
+        /// <summary>
+        /// Short-circuits before invoking <paramref name="checkInstalled"/> so
+        /// normal gameplay, active imports, idle pre-import frames, and failed-start
+        /// wait frames perform zero filesystem probes.
+        /// </summary>
+        public bool ShouldInitializeOnUpdate(
+            bool hasLiveRuntime,
+            bool isImportRunning,
+            bool lastImportSucceeded,
+            Func<bool> checkInstalled)
+        {
+            return CanInitializeOnUpdate(hasLiveRuntime, isImportRunning, lastImportSucceeded) &&
+                   checkInstalled != null &&
+                   checkInstalled();
         }
     }
 
