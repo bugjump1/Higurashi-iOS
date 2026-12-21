@@ -818,7 +818,8 @@ namespace Higurashi.IOS.Runtime
             if (_tipsChapterAutoSaveTracker.TryRecordAutoSave(
                     currentChapter, SaveChapterCompletionProgress))
             {
-                ShowToast("已自动保存本章节进度");
+                ShowToast(SaveFlowPolicy.SaveResultToast(
+                    _lastChapterCompletionSaveResult, "已自动保存本章节进度"));
             }
             var entries = _host.GetNewChapterTips(_runtime.Memory);
             var width = Mathf.Min(safe.width * 0.34f, 470f * scale);
@@ -1921,6 +1922,8 @@ namespace Higurashi.IOS.Runtime
             if (PcButton(new Rect(x, y, width, h), "保存与载入"))
             {
                 _systemMenuVisible = false;
+                _returnTitleConfirm = false;
+                _returnTitleSaveFailed = false;
                 _saveLoadVisible = true;
                 SuppressInput();
             }
@@ -1928,6 +1931,8 @@ namespace Higurashi.IOS.Runtime
             if (PcButton(new Rect(x, y, width, h), "系统设置"))
             {
                 _systemMenuVisible = false;
+                _returnTitleConfirm = false;
+                _returnTitleSaveFailed = false;
                 _settingsVisible = true;
                 SuppressInput();
             }
@@ -1939,7 +1944,26 @@ namespace Higurashi.IOS.Runtime
                 SuppressInput();
             }
             y += h + 12f * scale;
-            if (PcButton(new Rect(x, y, width, h),
+            if (_returnTitleSaveFailed)
+            {
+                // Auto-save failed before leaving: stay in the story and let
+                // the player explicitly choose to retry saving or discard.
+                var splitGap = 10f * scale;
+                var halfWidth = (width - splitGap) * 0.5f;
+                if (FittedPcButton(new Rect(x, y, halfWidth, h), "重试保存并返回", 11))
+                {
+                    _returnTitleConfirm = false;
+                    ReturnToTitle(autoSave: true, discardUnsavedProgress: false);
+                    SuppressInput();
+                }
+                if (FittedPcButton(new Rect(x + halfWidth + splitGap, y, halfWidth, h), "放弃进度返回", 11))
+                {
+                    _returnTitleConfirm = false;
+                    ReturnToTitle(autoSave: false, discardUnsavedProgress: true);
+                    SuppressInput();
+                }
+            }
+            else if (PcButton(new Rect(x, y, width, h),
                     _returnTitleConfirm ? "再次点击返回主菜单" : "返回到主菜单"))
             {
                 if (_returnTitleConfirm)
@@ -1950,7 +1974,9 @@ namespace Higurashi.IOS.Runtime
                 else
                 {
                     _returnTitleConfirm = true;
-                    ShowToast("再次点击以返回主菜单；当前进度将自动保存");
+                    ShowToast(ReturnToTitleSavePolicy.ConfirmPrompt(
+                        ReturnToTitleSavePolicy.Decide(
+                            _settings != null && _settings.autoSave, CanSaveGame())));
                 }
                 SuppressInput();
             }
@@ -1958,6 +1984,8 @@ namespace Higurashi.IOS.Runtime
             if (PcButton(new Rect(x, y, width, h), "操作说明"))
             {
                 _systemMenuVisible = false;
+                _returnTitleConfirm = false;
+                _returnTitleSaveFailed = false;
                 _helpVisible = true;
                 SuppressInput();
             }
@@ -2984,6 +3012,7 @@ namespace Higurashi.IOS.Runtime
             _fragment51ContinuationNoticeVisible = false;
             _deleteConfirmSlot = -1;
             _returnTitleConfirm = false;
+            _returnTitleSaveFailed = false;
         }
 
         private void SuppressInput()

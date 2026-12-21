@@ -118,7 +118,11 @@ internal static class Program
             BurikoRuntimeExposesTopToBottomScriptNamesForCallStackResolution,
             AutoPlaybackControllerKeepsAutoAdvanceSuspendedAcrossFocusLossAndPause,
             TimelineIsolationPolicyKeepsOnlyLatestContiguousScopeSuffixInLegacyHistory,
-            TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin
+            TouchGestureInterpreterSuppressesMultiTouchSinglePointerLeakAndLateThreeFingerJoin,
+            SaveFileReplacerCreatesReplacesAndLeavesNoTemporaryFiles,
+            SaveFileReplacerFaultInjectionNeverLosesThePreviousValidSave,
+            SaveFileReplacerRecoversInterruptedCommitsWithoutDestroyingValidSaves,
+            ReturnToTitleSavePolicyRespectsSettingAndNeverHidesFailedSave
         };
 
         foreach (var test in tests)
@@ -4188,6 +4192,336 @@ internal static class Program
         {
             return false;
         }
+    }
+
+    private static string NewIsolatedTestDirectory(string label)
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(), "hgs-smoke-" + label + "-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        return directory;
+    }
+
+    private static void SaveFileReplacerCreatesReplacesAndLeavesNoTemporaryFiles()
+    {
+        var directory = NewIsolatedTestDirectory("replace");
+        try
+        {
+            var target = Path.Combine(directory, "slot-201.hgs");
+            var temporary = SaveFileReplacer.TemporaryPathFor(target);
+            var backup = SaveFileReplacer.BackupPathFor(target);
+
+            // First save: no target yet.
+            File.WriteAllText(temporary, "v1");
+            Equal(SaveCommitOutcome.CreatedNew, SaveFileReplacer.Commit(temporary, target));
+            Equal("v1", File.ReadAllText(target));
+            True(!File.Exists(temporary) && !File.Exists(backup));
+
+            // Overwrite with a stale backup left from an earlier crash.
+            File.WriteAllText(backup, "stale");
+            File.WriteAllText(temporary, "v2");
+            Equal(SaveCommitOutcome.ReplacedExisting, SaveFileReplacer.Commit(temporary, target));
+            Equal("v2", File.ReadAllText(target));
+            True(!File.Exists(temporary) && !File.Exists(backup));
+
+            // Repeated overwrites keep working.
+            for (var i = 3; i <= 6; i++)
+            {
+                File.WriteAllText(temporary, "v" + i);
+                SaveFileReplacer.Commit(temporary, target);
+                Equal("v" + i, File.ReadAllText(target));
+            }
+            True(Directory.GetFiles(directory).Length == 1);
+
+            // A missing temporary file is rejected without touching the target.
+            var threw = false;
+            try
+            {
+                SaveFileReplacer.Commit(temporary, target);
+            }
+            catch (FileNotFoundException)
+            {
+                threw = true;
+            }
+            True(threw);
+            Equal("v6", File.ReadAllText(target));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    private sealed class FaultInjectingSaveFiles : ISaveFileOperations
+    {
+        private readonly HashSet<string> _failMoves;
+        private readonly bool _failBackupDelete;
+        private int _moveCount;
+
+        // Fail the Nth Move calls (1-based), optionally fail Delete on *.bak.
+        public FaultInjectingSaveFiles(bool failBackupDelete, params int[] failMoveNumbers)
+        {
+            _failBackupDelete = failBackupDelete;
+            _failMoves = new HashSet<string>();
+            foreach (var number in failMoveNumbers)
+            {
+                _failMoves.Add(number.ToString());
+            }
+        }
+
+        public int Moves => _moveCount;
+
+        public bool Exists(string path)
+        {
+            return File.Exists(path);
+        }
+
+        public void Delete(string path)
+        {
+            if (_failBackupDelete && path.EndsWith(SaveFileReplacer.BackupSuffix, StringComparison.Ordinal))
+            {
+                throw new IOException("injected delete failure");
+            }
+            File.Delete(path);
+        }
+
+        public void Move(string source, string destination)
+        {
+            _moveCount++;
+            if (_failMoves.Contains(_moveCount.ToString()))
+            {
+                throw new IOException("injected move failure #" + _moveCount);
+            }
+            File.Move(source, destination);
+        }
+    }
+
+    private static void SaveFileReplacerFaultInjectionNeverLosesThePreviousValidSave()
+    {
+        var directory = NewIsolatedTestDirectory("fault");
+        try
+        {
+            var target = Path.Combine(directory, "slot-1.hgs");
+            var temporary = SaveFileReplacer.TemporaryPathFor(target);
+            var backup = SaveFileReplacer.BackupPathFor(target);
+
+            void Seed()
+            {
+                foreach (var path in new[] { target, temporary, backup })
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+                }
+                File.WriteAllText(target, "old");
+                File.WriteAllText(temporary, "new");
+            }
+
+            bool Throws(Action action)
+            {
+                try
+                {
+                    action();
+                    return false;
+                }
+                catch (IOException)
+                {
+                    return true;
+                }
+            }
+
+            // (a) target -> backup fails: the old file is still the live target.
+            Seed();
+            True(Throws(() => SaveFileReplacer.Commit(
+                temporary, target, new FaultInjectingSaveFiles(false, 1))));
+            Equal("old", File.ReadAllText(target));
+            True(!File.Exists(backup));
+
+            // (b) temp -> target fails (the exact original defect): backup is
+            // rolled back into place, the old save survives.
+            Seed();
+            True(Throws(() => SaveFileReplacer.Commit(
+                temporary, target, new FaultInjectingSaveFiles(false, 2))));
+            Equal("old", File.ReadAllText(target));
+            True(!File.Exists(backup));
+
+            // (c) temp -> target AND the rollback fail: target is missing but the
+            // backup holds the old save and the startup repair restores it.
+            Seed();
+            True(Throws(() => SaveFileReplacer.Commit(
+                temporary, target, new FaultInjectingSaveFiles(false, 2, 3))));
+            True(!File.Exists(target));
+            Equal("old", File.ReadAllText(backup));
+            var recovery = SaveFileReplacer.RecoverInterrupted(target);
+            True(recovery.RestoredBackup);
+            True(recovery.RemovedTemporary);
+            Equal("old", File.ReadAllText(target));
+            True(!File.Exists(backup) && !File.Exists(temporary));
+
+            // (d) stale backup cannot be cleared: refuse before touching target.
+            Seed();
+            File.WriteAllText(backup, "stale");
+            True(Throws(() => SaveFileReplacer.Commit(
+                temporary, target, new FaultInjectingSaveFiles(true))));
+            Equal("old", File.ReadAllText(target));
+
+            // (e) new file is committed but the backup cannot be deleted: the
+            // new save is live, the leftover backup is harmless and replaced next time.
+            Seed();
+            SaveFileReplacer.Commit(temporary, target, new FaultInjectingSaveFiles(true));
+            Equal("new", File.ReadAllText(target));
+            Equal("old", File.ReadAllText(backup));
+            File.WriteAllText(temporary, "newer");
+            SaveFileReplacer.Commit(temporary, target);
+            Equal("newer", File.ReadAllText(target));
+            True(!File.Exists(backup));
+
+            // (f) first save whose rename fails leaves no target (nothing to lose)
+            // and the temporary file for the caller to clean up.
+            File.Delete(target);
+            File.WriteAllText(temporary, "first");
+            True(Throws(() => SaveFileReplacer.Commit(
+                temporary, target, new FaultInjectingSaveFiles(false, 1))));
+            True(!File.Exists(target));
+            True(File.Exists(temporary));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    private static void SaveFileReplacerRecoversInterruptedCommitsWithoutDestroyingValidSaves()
+    {
+        var directory = NewIsolatedTestDirectory("recover");
+        try
+        {
+            var target = Path.Combine(directory, "slot-102.hgs");
+            var temporary = SaveFileReplacer.TemporaryPathFor(target);
+            var backup = SaveFileReplacer.BackupPathFor(target);
+
+            // Process died in the swap window: no target, backup + complete temp.
+            File.WriteAllText(backup, "old");
+            File.WriteAllText(temporary, "new");
+            var interrupted = SaveFileReplacer.RecoverInterrupted(target);
+            True(interrupted.RestoredBackup && interrupted.RemovedTemporary);
+            Equal("old", File.ReadAllText(target));
+            True(!File.Exists(temporary) && !File.Exists(backup));
+
+            // Partial first write: no target, no backup -> only the partial temp is removed.
+            File.Delete(target);
+            File.WriteAllText(temporary, "partial");
+            var partial = SaveFileReplacer.RecoverInterrupted(target);
+            True(!partial.RestoredBackup && partial.RemovedTemporary);
+            True(!File.Exists(target) && !File.Exists(temporary));
+
+            // Mid-write crash on an overwrite: the live target must not be touched.
+            File.WriteAllText(target, "live");
+            File.WriteAllText(temporary, "partial");
+            SaveFileReplacer.RecoverInterrupted(target);
+            Equal("live", File.ReadAllText(target));
+            True(!File.Exists(temporary));
+
+            // Commit finished but the backup delete never ran: keep the live file
+            // and do not destroy the backup during recovery.
+            File.WriteAllText(backup, "older");
+            var finished = SaveFileReplacer.RecoverInterrupted(target);
+            True(!finished.RestoredBackup);
+            Equal("live", File.ReadAllText(target));
+            Equal("older", File.ReadAllText(backup));
+
+            // Nothing to repair.
+            File.Delete(backup);
+            var idle = SaveFileReplacer.RecoverInterrupted(target);
+            True(!idle.RestoredBackup && !idle.RemovedTemporary);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    private static void ReturnToTitleSavePolicyRespectsSettingAndNeverHidesFailedSave()
+    {
+        Equal(ReturnToTitleSaveDecision.SaveBeforeReturn,
+            ReturnToTitleSavePolicy.Decide(true, true));
+        Equal(ReturnToTitleSaveDecision.SkipAutoSaveDisabled,
+            ReturnToTitleSavePolicy.Decide(false, true));
+        Equal(ReturnToTitleSaveDecision.SkipAutoSaveDisabled,
+            ReturnToTitleSavePolicy.Decide(false, false));
+        Equal(ReturnToTitleSaveDecision.SkipCannotSave,
+            ReturnToTitleSavePolicy.Decide(true, false));
+
+        // The prompt only promises a save when one will really happen.
+        var saves = ReturnToTitleSavePolicy.ConfirmPrompt(ReturnToTitleSaveDecision.SaveBeforeReturn);
+        var disabled = ReturnToTitleSavePolicy.ConfirmPrompt(ReturnToTitleSaveDecision.SkipAutoSaveDisabled);
+        var cannot = ReturnToTitleSavePolicy.ConfirmPrompt(ReturnToTitleSaveDecision.SkipCannotSave);
+        True(saves.Contains("将自动保存"));
+        True(!disabled.Contains("将自动保存") && disabled.Contains("不会保存") && disabled.Contains("已关闭"));
+        True(!cannot.Contains("将自动保存") && cannot.Contains("不会保存") && cannot.Contains("无法保存"));
+
+        // Save succeeded / mirror-failed / skipped / failed are distinct outcomes.
+        Equal(ReturnToTitleSaveOutcome.Saved, ReturnToTitleSavePolicy.ToOutcome(
+            ReturnToTitleSaveDecision.SaveBeforeReturn, SaveAttemptResult.Saved));
+        Equal(ReturnToTitleSaveOutcome.SavedMirrorFailed, ReturnToTitleSavePolicy.ToOutcome(
+            ReturnToTitleSaveDecision.SaveBeforeReturn, SaveAttemptResult.SavedMirrorFailed));
+        Equal(ReturnToTitleSaveOutcome.Failed, ReturnToTitleSavePolicy.ToOutcome(
+            ReturnToTitleSaveDecision.SaveBeforeReturn, SaveAttemptResult.Failed));
+        Equal(ReturnToTitleSaveOutcome.Failed, ReturnToTitleSavePolicy.ToOutcome(
+            ReturnToTitleSaveDecision.SaveBeforeReturn, SaveAttemptResult.Rejected));
+        Equal(ReturnToTitleSaveOutcome.SkippedAutoSaveDisabled, ReturnToTitleSavePolicy.ToOutcome(
+            ReturnToTitleSaveDecision.SkipAutoSaveDisabled, SaveAttemptResult.Rejected));
+        Equal(ReturnToTitleSaveOutcome.SkippedCannotSave, ReturnToTitleSavePolicy.ToOutcome(
+            ReturnToTitleSaveDecision.SkipCannotSave, SaveAttemptResult.Rejected));
+
+        // Only a failed save keeps the player in the scene, and only an explicit
+        // discard lets them leave afterwards; mirror failure proceeds with warning.
+        Equal(ReturnToTitleAction.Proceed,
+            ReturnToTitleSavePolicy.Resolve(ReturnToTitleSaveOutcome.Saved, false));
+        Equal(ReturnToTitleAction.Proceed,
+            ReturnToTitleSavePolicy.Resolve(ReturnToTitleSaveOutcome.SavedMirrorFailed, false));
+        Equal(ReturnToTitleAction.Proceed,
+            ReturnToTitleSavePolicy.Resolve(ReturnToTitleSaveOutcome.SkippedAutoSaveDisabled, false));
+        Equal(ReturnToTitleAction.Proceed,
+            ReturnToTitleSavePolicy.Resolve(ReturnToTitleSaveOutcome.SkippedCannotSave, false));
+        Equal(ReturnToTitleAction.StayAndOfferRetryOrDiscard,
+            ReturnToTitleSavePolicy.Resolve(ReturnToTitleSaveOutcome.Failed, false));
+        Equal(ReturnToTitleAction.ProceedDiscardingProgress,
+            ReturnToTitleSavePolicy.Resolve(ReturnToTitleSaveOutcome.Failed, true));
+
+        // Periodic / forced auto-save classification distinguishes saved, skipped, and failed.
+        Equal(AutoSaveAttemptOutcome.SkippedDisabled,
+            SaveFlowPolicy.ClassifyAutoSave(false, true, true, 99, 999));
+        Equal(AutoSaveAttemptOutcome.SkippedCannotSave,
+            SaveFlowPolicy.ClassifyAutoSave(true, false, true, 99, 999));
+        Equal(AutoSaveAttemptOutcome.SkippedThrottled,
+            SaveFlowPolicy.ClassifyAutoSave(true, true, false, 5, 10));
+        Equal(AutoSaveAttemptOutcome.Saved,
+            SaveFlowPolicy.ClassifyAutoSave(true, true, true, 0, 0));
+        Equal(AutoSaveAttemptOutcome.Saved,
+            SaveFlowPolicy.ClassifyAutoSave(true, true, false, 12, 0));
+        Equal(AutoSaveAttemptOutcome.Saved,
+            SaveFlowPolicy.ClassifyAutoSave(true, true, false, 0, 45));
+        Equal(AutoSaveAttemptOutcome.SavedMirrorFailed,
+            SaveFlowPolicy.FromSaveAttempt(SaveAttemptResult.SavedMirrorFailed));
+        Equal(AutoSaveAttemptOutcome.Failed,
+            SaveFlowPolicy.FromSaveAttempt(SaveAttemptResult.Failed));
+
+        True(SaveFlowPolicy.IsPrimaryPersisted(SaveAttemptResult.Saved));
+        True(SaveFlowPolicy.IsPrimaryPersisted(SaveAttemptResult.SavedMirrorFailed));
+        True(!SaveFlowPolicy.IsPrimaryPersisted(SaveAttemptResult.Failed));
+        True(!SaveFlowPolicy.IsPrimaryPersisted(SaveAttemptResult.Rejected));
+        True(SaveFlowPolicy.IsPrimaryPersisted(AutoSaveAttemptOutcome.Saved));
+        True(SaveFlowPolicy.IsPrimaryPersisted(AutoSaveAttemptOutcome.SavedMirrorFailed));
+        True(!SaveFlowPolicy.IsPrimaryPersisted(AutoSaveAttemptOutcome.Failed));
+        True(!SaveFlowPolicy.IsPrimaryPersisted(AutoSaveAttemptOutcome.SkippedDisabled));
+        Equal("自动保存完成", SaveFlowPolicy.SaveResultToast(SaveAttemptResult.Saved, "自动保存完成"));
+        True(SaveFlowPolicy.SaveResultToast(SaveAttemptResult.SavedMirrorFailed, "已自动保存本章节进度")
+            .Contains("最新保存镜像更新失败"));
+        True(SaveFlowPolicy.SaveResultToast(SaveAttemptResult.Failed, "x").Contains("失败"));
+        True(ReturnToTitleSavePolicy.SaveFailedToast().Contains("重试") &&
+             ReturnToTitleSavePolicy.SaveFailedToast().Contains("放弃"));
     }
 
     private sealed class DictionaryScriptRepository : IBurikoScriptRepository

@@ -63,6 +63,8 @@ namespace Higurashi.IOS.Runtime
         private bool _showHelpWhenGameplayStarts;
         private float _episodeEightCreditsAutoAdvanceAt = -1f;
         private bool _initializationAttempted;
+        private bool _returnTitleSaveFailed;
+        private SaveAttemptResult _lastChapterCompletionSaveResult = SaveAttemptResult.Saved;
         private RuntimeCheckpoint _titleCheckpoint;
         private RuntimeCheckpoint _tipsLibraryReturnCheckpoint;
         private SuspendedTimelineState _tipsSuspendedTimeline;
@@ -194,6 +196,7 @@ namespace Higurashi.IOS.Runtime
             _fastTraversal.ModeChanged += mode => _runtimeStatus = "Traversal: " + mode;
             HigurashiDiagnosticLog.Info("App", BuildDiagnosticState("Awake"));
 
+            RecoverInterruptedSaveFiles();
             if (DataPackImportService.IsInstalled(Application.persistentDataPath))
             {
                 InitializeRuntime();
@@ -1343,14 +1346,15 @@ namespace Higurashi.IOS.Runtime
                 // A branch choice is itself a safe resume point. Persist it in
                 // the rotating auto-save group and mirror it to Latest Save so
                 // quitting at the decision cannot lose the preceding chapter.
-                WriteSaveGame(FindOldestOrEmptySlot(201, 203), null, "story-choice");
-                WriteSaveGame(LatestSaveSlot, null, "story-choice-latest");
+                var choiceSave = WriteSaveWithLatestMirror(
+                    FindOldestOrEmptySlot(201, 203), null, "story-choice",
+                    "story-choice-latest", true);
                 RefreshUnlockProgressFromSaves();
                 _dialoguesSinceAutoSave = 0;
                 _lastAutoSaveAt = Time.unscaledTime;
-                ShowToast("已在剧情选项前自动保存");
+                ShowToast(SaveFlowPolicy.SaveResultToast(choiceSave, "已在剧情选项前自动保存"));
                 HigurashiDiagnosticLog.Info("Save",
-                    "Saved story choice checkpoint " + RuntimeLocation());
+                    "Saved story choice checkpoint result=" + choiceSave + " " + RuntimeLocation());
             }
             catch (Exception exception)
             {
@@ -2306,7 +2310,11 @@ namespace Higurashi.IOS.Runtime
 
             HigurashiDiagnosticLog.Info("AutoSave",
                 "Fragment progress save reason=" + reason + " " + RuntimeLocation());
-            SaveGame(FindOldestOrEmptySlot(201, 203), showToast: false);
+            var result = SaveGame(FindOldestOrEmptySlot(201, 203), showToast: false);
+            if (result == SaveAttemptResult.SavedMirrorFailed)
+            {
+                ShowToast(SaveFlowPolicy.SaveResultToast(result, "碎片进度已自动保存"));
+            }
         }
 
         private void StartSelectedFragment()
@@ -2624,7 +2632,7 @@ namespace Higurashi.IOS.Runtime
                    SaveStatePolicy.HasStableResumeSummary(surface, SaveSummary());
         }
 
-        private void SaveGame(int slot, bool showToast = true, bool updateLatest = true)
+        private SaveAttemptResult SaveGame(int slot, bool showToast = true, bool updateLatest = true)
         {
             var surface = CurrentSaveSurface();
             HigurashiDiagnosticLog.Info("Save",
@@ -2640,25 +2648,24 @@ namespace Higurashi.IOS.Runtime
                     RuntimeLocation());
                 if (showToast)
                 {
-                    ShowToast("当前画面不能保存");
+                    ShowToast(SaveFlowPolicy.SaveResultToast(SaveAttemptResult.Rejected, null));
                 }
-                return;
+                return SaveAttemptResult.Rejected;
             }
 
             try
             {
-                WriteSaveGame(slot, null, SaveKind(slot));
-                if (updateLatest && slot != LatestSaveSlot)
-                {
-                    WriteSaveGame(LatestSaveSlot, null, "latest-mirror");
-                }
+                var result = WriteSaveWithLatestMirror(
+                    slot, null, SaveKind(slot), "latest-mirror", updateLatest);
                 if (showToast)
                 {
-                    ShowToast(SaveCompletedMessage(slot));
+                    ShowToast(SaveFlowPolicy.SaveResultToast(result, SaveCompletedMessage(slot)));
                 }
                 RefreshUnlockProgressFromSaves();
                 HigurashiDiagnosticLog.Info("Save",
-                    "Saved slot=" + slot + " updateLatest=" + updateLatest + " " + RuntimeLocation());
+                    "Saved slot=" + slot + " updateLatest=" + updateLatest +
+                    " result=" + result + " " + RuntimeLocation());
+                return result;
             }
             catch (Exception exception)
             {
@@ -2667,8 +2674,83 @@ namespace Higurashi.IOS.Runtime
                     "Save failed slot=" + slot + " " + exception.Message);
                 if (showToast)
                 {
-                    ShowToast("保存失败");
+                    ShowToast(SaveFlowPolicy.SaveResultToast(SaveAttemptResult.Failed, null));
                 }
+                return SaveAttemptResult.Failed;
+            }
+        }
+
+        /// <summary>
+        /// Writes the primary slot, then mirrors it to Latest Save. A primary
+        /// failure throws; a mirror failure is reported without touching the
+        /// primary file that was already committed.
+        /// </summary>
+        private SaveAttemptResult WriteSaveWithLatestMirror(
+            int slot,
+            string summaryOverride,
+            string saveReason,
+            string mirrorReason,
+            bool mirrorLatest)
+        {
+            WriteSaveGame(slot, summaryOverride, saveReason);
+            if (!mirrorLatest || slot == LatestSaveSlot)
+            {
+                return SaveAttemptResult.Saved;
+            }
+
+            try
+            {
+                WriteSaveGame(LatestSaveSlot, summaryOverride, mirrorReason);
+                return SaveAttemptResult.Saved;
+            }
+            catch (Exception exception)
+            {
+                Debug.LogWarning("Unable to update latest save mirror: " + exception);
+                HigurashiDiagnosticLog.Warning("Save",
+                    "Latest mirror failed primarySlot=" + slot + " reason=" + mirrorReason +
+                    " " + exception.Message);
+                return SaveAttemptResult.SavedMirrorFailed;
+            }
+        }
+
+        /// <summary>
+        /// Startup repair of interrupted save commits (slot-N.hgs.bak / .tmp).
+        /// Never touches a slot that still has its primary file except to remove
+        /// an unvalidated temporary copy.
+        /// </summary>
+        private void RecoverInterruptedSaveFiles()
+        {
+            try
+            {
+                var directory = Path.Combine(Application.persistentDataPath, "Saves");
+                if (!Directory.Exists(directory))
+                {
+                    return;
+                }
+
+                var leftovers = new List<string>();
+                leftovers.AddRange(Directory.GetFiles(directory, "slot-*.hgs" + SaveFileReplacer.BackupSuffix));
+                leftovers.AddRange(Directory.GetFiles(directory, "slot-*.hgs" + SaveFileReplacer.TemporarySuffix));
+                for (var i = 0; i < leftovers.Count; i++)
+                {
+                    var leftover = leftovers[i];
+                    var target = leftover.EndsWith(SaveFileReplacer.BackupSuffix, StringComparison.Ordinal)
+                        ? leftover.Substring(0, leftover.Length - SaveFileReplacer.BackupSuffix.Length)
+                        : leftover.Substring(0, leftover.Length - SaveFileReplacer.TemporarySuffix.Length);
+                    var recovery = SaveFileReplacer.RecoverInterrupted(target);
+                    if (recovery.RestoredBackup || recovery.RemovedTemporary)
+                    {
+                        HigurashiDiagnosticLog.Info("SaveIO",
+                            "Recovered interrupted save slot=" + Path.GetFileName(target) +
+                            " restoredBackup=" + recovery.RestoredBackup +
+                            " removedTemp=" + recovery.RemovedTemporary);
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                HigurashiDiagnosticLog.Warning("SaveIO",
+                    "Interrupted-save recovery failed: " + exception.Message);
             }
         }
 
@@ -2691,26 +2773,47 @@ namespace Higurashi.IOS.Runtime
             var directory = Path.Combine(Application.persistentDataPath, "Saves");
             Directory.CreateDirectory(directory);
             var path = SaveSlotPath(slot);
-            var temporaryPath = path + ".tmp";
-            using (var stream = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true))
+            var temporaryPath = SaveFileReplacer.TemporaryPathFor(path);
+            try
             {
-                writer.Write(SaveFileMagic);
-                writer.Write(SaveFileVersion);
-                writer.Write(DateTime.UtcNow.Ticks);
-                writer.Write(_runtime.CurrentScriptName ?? string.Empty);
-                writer.Write(_runtime.CurrentLine);
-                writer.Write(summaryOverride ?? SaveSummary());
-                _runtime.WritePersistentState(stream);
-                _host.WritePersistentState(stream);
-                WriteTimelineState(stream);
-                stream.Flush();
+                // Heal any leftover from an interrupted earlier commit before the
+                // temporary name is reused.
+                SaveFileReplacer.RecoverInterrupted(path);
+                using (var stream = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true))
+                {
+                    writer.Write(SaveFileMagic);
+                    writer.Write(SaveFileVersion);
+                    writer.Write(DateTime.UtcNow.Ticks);
+                    writer.Write(_runtime.CurrentScriptName ?? string.Empty);
+                    writer.Write(_runtime.CurrentLine);
+                    writer.Write(summaryOverride ?? SaveSummary());
+                    _runtime.WritePersistentState(stream);
+                    _host.WritePersistentState(stream);
+                    WriteTimelineState(stream);
+                    stream.Flush(true);
+                }
+                // Rename-only replacement: the previous valid file stays either
+                // in place or as slot-N.hgs.bak until the new file is in place.
+                SaveFileReplacer.Commit(temporaryPath, path);
             }
-            if (File.Exists(path))
+            catch
             {
-                File.Delete(path);
+                // A failed write or swap must never leave a partial temp file
+                // behind (the previous save is untouched or restored by Commit).
+                try
+                {
+                    if (File.Exists(temporaryPath))
+                    {
+                        File.Delete(temporaryPath);
+                    }
+                }
+                catch
+                {
+                    // Keep the original failure as the reported cause.
+                }
+                throw;
             }
-            File.Move(temporaryPath, path);
             HigurashiDiagnosticLog.Info("SaveIO",
                 "Write completed slot=" + slot + " reason=" + saveReason +
                 " bytes=" + new FileInfo(path).Length + " " + RuntimeLocation());
@@ -3176,15 +3279,22 @@ namespace Higurashi.IOS.Runtime
             try
             {
                 var summary = "第 " + Math.Max(1, chapter) + " 章完成（TIPS 已解锁）";
-                WriteSaveGame(FindOldestOrEmptySlot(201, 203), summary, "chapter-complete");
-                WriteSaveGame(LatestSaveSlot, summary, "chapter-complete-latest");
+                // The primary auto-save slot is what protects the completed
+                // chapter; a failed Latest mirror is logged and reported but the
+                // committed primary is never rolled back or re-written.
+                var completion = WriteSaveWithLatestMirror(
+                    FindOldestOrEmptySlot(201, 203), summary, "chapter-complete",
+                    "chapter-complete-latest", true);
+                _lastChapterCompletionSaveResult = completion;
                 RefreshUnlockProgressFromSaves();
                 HigurashiDiagnosticLog.Info("Save",
-                    "Saved chapter completion chapter=" + chapter + " " + RuntimeLocation());
+                    "Saved chapter completion chapter=" + chapter + " result=" + completion +
+                    " " + RuntimeLocation());
                 return true;
             }
             catch (Exception exception)
             {
+                _lastChapterCompletionSaveResult = SaveAttemptResult.Failed;
                 Debug.LogWarning("Unable to save chapter completion: " + exception);
                 HigurashiDiagnosticLog.Warning("Save",
                     "Chapter completion save failed chapter=" + chapter + " " + exception.Message);
@@ -3642,40 +3752,84 @@ namespace Higurashi.IOS.Runtime
             LoadGame(slot);
         }
 
-        private void MaybeAutoSave(bool force)
+        private AutoSaveAttemptOutcome MaybeAutoSave(bool force)
         {
-            if (_settings == null || !_settings.autoSave || !CanSaveGame() ||
-                (!force && _dialoguesSinceAutoSave < 12 &&
-                Time.unscaledTime - _lastAutoSaveAt < 45f))
+            var precheck = SaveFlowPolicy.ClassifyAutoSave(
+                _settings != null && _settings.autoSave,
+                CanSaveGame(),
+                force,
+                _dialoguesSinceAutoSave,
+                Time.unscaledTime - _lastAutoSaveAt);
+            if (precheck != AutoSaveAttemptOutcome.Saved)
             {
                 if (force)
                 {
                     HigurashiDiagnosticLog.Info("AutoSave",
-                        "Forced auto-save skipped enabled=" +
+                        "Forced auto-save outcome=" + precheck + " enabled=" +
                         (_settings != null && _settings.autoSave) +
                         " surface=" + CurrentSaveSurface() + " " + RuntimeLocation());
                 }
-                return;
+                return precheck;
             }
+
             HigurashiDiagnosticLog.Info("AutoSave",
                 "Triggered force=" + force + " dialogues=" + _dialoguesSinceAutoSave +
                 " surface=" + CurrentSaveSurface() + " " + RuntimeLocation());
-            SaveGame(FindOldestOrEmptySlot(201, 203), showToast: false);
-            _dialoguesSinceAutoSave = 0;
-            _lastAutoSaveAt = Time.unscaledTime;
+            var attempt = SaveGame(FindOldestOrEmptySlot(201, 203), showToast: false);
+            var outcome = SaveFlowPolicy.FromSaveAttempt(attempt);
+            if (SaveFlowPolicy.IsPrimaryPersisted(outcome))
+            {
+                _dialoguesSinceAutoSave = 0;
+                _lastAutoSaveAt = Time.unscaledTime;
+            }
+            HigurashiDiagnosticLog.Info("AutoSave",
+                "Completed force=" + force + " outcome=" + outcome + " " + RuntimeLocation());
+            return outcome;
         }
 
-        private void ReturnToTitle(bool autoSave = true)
+        private void ReturnToTitle(bool autoSave = true, bool discardUnsavedProgress = false)
         {
             if (_titleCheckpoint == null)
             {
                 ShowToast("主菜单状态尚未准备完成");
                 return;
             }
-            if (autoSave)
+            var mirrorWarningToast = (string)null;
+            if (autoSave && !discardUnsavedProgress)
             {
-                MaybeAutoSave(true);
+                // Honor the auto-save setting and the real save capability, and
+                // never leave the scene after a failed save unless the player
+                // explicitly chose to discard the progress.
+                var decision = ReturnToTitleSavePolicy.Decide(
+                    _settings != null && _settings.autoSave, CanSaveGame());
+                var attempt = SaveAttemptResult.Rejected;
+                if (decision == ReturnToTitleSaveDecision.SaveBeforeReturn)
+                {
+                    attempt = SaveGame(FindOldestOrEmptySlot(201, 203), showToast: false);
+                    if (SaveFlowPolicy.IsPrimaryPersisted(attempt))
+                    {
+                        _dialoguesSinceAutoSave = 0;
+                        _lastAutoSaveAt = Time.unscaledTime;
+                    }
+                }
+                var outcome = ReturnToTitleSavePolicy.ToOutcome(decision, attempt);
+                HigurashiDiagnosticLog.Info("AutoSave",
+                    "Return-to-title save decision=" + decision + " attempt=" + attempt +
+                    " outcome=" + outcome + " " + RuntimeLocation());
+                if (ReturnToTitleSavePolicy.Resolve(outcome, false) ==
+                    ReturnToTitleAction.StayAndOfferRetryOrDiscard)
+                {
+                    _returnTitleSaveFailed = true;
+                    ShowToast(ReturnToTitleSavePolicy.SaveFailedToast());
+                    return;
+                }
+                if (outcome == ReturnToTitleSaveOutcome.SavedMirrorFailed)
+                {
+                    mirrorWarningToast = SaveFlowPolicy.SaveResultToast(
+                        SaveAttemptResult.SavedMirrorFailed, "已自动保存进度");
+                }
             }
+            _returnTitleSaveFailed = false;
             _host.StopAllAudio();
             _showHelpWhenGameplayStarts = false;
             _autoPlayback.StopAll(_fastTraversal);
@@ -3691,6 +3845,10 @@ namespace Higurashi.IOS.Runtime
             RestoreCheckpoint(_titleCheckpoint);
             CloseAllModals();
             _suppressInputUntilFrame = Time.frameCount + 2;
+            if (!string.IsNullOrEmpty(mirrorWarningToast))
+            {
+                ShowToast(mirrorWarningToast);
+            }
         }
 
         private static string SaveCompletedMessage(int slot)
