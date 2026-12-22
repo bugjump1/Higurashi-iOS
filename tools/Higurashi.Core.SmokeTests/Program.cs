@@ -131,7 +131,8 @@ internal static class Program
             SaveFileReplacerSafeDeletePreventsOldBackupResurrectionAndIsolatesRecovery,
             BurikoValidityFlagsDefaultToAllowedAndRoundTripAcrossSavesAndResets,
             ScriptInputValidityPolicySeparatesCanInputCanSkipEndrollAndWaitForInput,
-            TouchInputRouterSuppressesMixedHudStoryMultiTouchAndConsumesFastStopOnHud
+            TouchInputRouterSuppressesMixedHudStoryMultiTouchAndConsumesFastStopOnHud,
+            ChapterBundleIdentifierPolicyRejectsSingleOverrideForAllModeAndPreservesDefaults
         };
 
         foreach (var test in tests)
@@ -5225,6 +5226,39 @@ internal static class Program
             new[] { P(0, 500, 450, PointerPhase.Began) }, isHud, W, H, 8.00, false, true));
         Equal(NovelInputAction.Advance, router.ProcessRawFrame(
             new[] { P(0, 500, 450, PointerPhase.Ended) }, isHud, W, H, 8.08, false, true));
+    }
+
+    private static void ChapterBundleIdentifierPolicyRejectsSingleOverrideForAllModeAndPreservesDefaults()
+    {
+        // 1. "all" with empty or whitespace custom ID resolves 8 distinct default Bundle IDs.
+        var allDefaults = new HashSet<string>(StringComparer.Ordinal);
+        for (var ep = 1; ep <= 8; ep++)
+        {
+            var idEmpty = HigurashiChapterProfiles.ResolveBuildBundleIdentifier("all", ep, string.Empty);
+            var idSpaces = HigurashiChapterProfiles.ResolveBuildBundleIdentifier("all", ep, "   ");
+            Equal($"com.bugjump.higurashi.ep{ep:00}", idEmpty);
+            Equal(idEmpty, idSpaces);
+            True(allDefaults.Add(idEmpty));
+        }
+        Equal(8, allDefaults.Count);
+
+        // 2. "all" with a non-empty custom Bundle ID MUST throw before building.
+        var rejected = false;
+        try
+        {
+            HigurashiChapterProfiles.ResolveBuildBundleIdentifier("all", 1, "com.example.shared");
+        }
+        catch (ArgumentException)
+        {
+            rejected = true;
+        }
+        True(rejected);
+
+        // 3. Single-chapter builds keep both default IDs and custom override support.
+        Equal("com.bugjump.higurashi.ep07",
+            HigurashiChapterProfiles.ResolveBuildBundleIdentifier("07", 7, null));
+        Equal("com.custom.ep07",
+            HigurashiChapterProfiles.ResolveBuildBundleIdentifier("07", 7, " com.custom.ep07 "));
     }
 
     private sealed class DictionaryScriptRepository : IBurikoScriptRepository

@@ -19,7 +19,7 @@ on:
           - '08'
           - 'all'
       bundle_identifier:
-        description: Optional Bundle ID override before self-signing
+        description: Optional Bundle ID override for single-chapter builds (leave blank when chapter_number is 'all')
         required: false
       app_version:
         description: Unified app version for every selected IPA (for example, 0.9.0)
@@ -48,14 +48,21 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Validate app version
+      - name: Validate build inputs
         if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           APP_VERSION: ${{ inputs.app_version }}
+          CHAPTER_NUMBER: ${{ inputs.chapter_number }}
+          BUNDLE_IDENTIFIER: ${{ inputs.bundle_identifier }}
         run: |
           if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid app version '$APP_VERSION'. Use three numeric components such as 0.9.0." >&2
+            exit 1
+          fi
+          TRIMMED_BUNDLE_ID="$(printf '%s' "$BUNDLE_IDENTIFIER" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [[ "$CHAPTER_NUMBER" == "all" && -n "$TRIMMED_BUNDLE_ID" ]]; then
+            echo "Invalid bundle_identifier '$TRIMMED_BUNDLE_ID' for chapter_number='all': all 8 chapters would share one Bundle ID and collide on iOS. Leave bundle_identifier empty to use default per-chapter IDs (com.bugjump.higurashi.ep01..ep08), or build a single chapter." >&2
             exit 1
           fi
 
@@ -133,7 +140,7 @@ jobs:
           customParameters: >-
             -customBuildPath /github/workspace/build/iOS
             -chapterNumber ${{ env.CHAPTER_NUMBER }}
-            -bundleIdentifier ${{ inputs.bundle_identifier || format('com.bugjump.higurashi.ep{0}', env.CHAPTER_NUMBER) }}
+            -bundleIdentifier ${{ inputs.chapter_number == 'all' && format('com.bugjump.higurashi.ep{0}', env.CHAPTER_NUMBER) || (inputs.bundle_identifier || format('com.bugjump.higurashi.ep{0}', env.CHAPTER_NUMBER)) }}
             -appVersion ${{ inputs.app_version }}
             -buildNumber ${{ github.run_number }}
 

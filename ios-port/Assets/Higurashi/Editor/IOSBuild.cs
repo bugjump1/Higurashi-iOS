@@ -59,11 +59,10 @@ namespace Higurashi.IOS.Editor
                 chapterNumber = 1;
             }
             var profile = HigurashiChapterProfiles.ForEpisode(chapterNumber);
-            var bundleIdentifier = GetArgument("-bundleIdentifier");
-            if (string.IsNullOrWhiteSpace(bundleIdentifier))
-            {
-                bundleIdentifier = profile.BundleIdentifier;
-            }
+            var bundleIdentifier = HigurashiChapterProfiles.ResolveBuildBundleIdentifier(
+                chapterArgument,
+                chapterNumber,
+                GetArgument("-bundleIdentifier"));
 
             var buildNumber = GetArgument("-buildNumber");
             if (string.IsNullOrWhiteSpace(buildNumber))

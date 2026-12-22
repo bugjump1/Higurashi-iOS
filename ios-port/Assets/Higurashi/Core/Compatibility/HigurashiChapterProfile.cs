@@ -112,6 +112,35 @@ namespace Higurashi.IOS.Compatibility
             }
         }
 
+        /// <summary>
+        /// Resolves the effective iOS Bundle ID for a build request.
+        /// Rejects a single custom Bundle ID when <paramref name="chapterSelection"/>
+        /// is <c>all</c> so the 8-chapter matrix never emits colliding identifiers.
+        /// </summary>
+        public static string ResolveBuildBundleIdentifier(
+            string chapterSelection,
+            int episodeNumber,
+            string customBundleIdentifier)
+        {
+            var profile = ForEpisode(episodeNumber);
+            var trimmed = customBundleIdentifier == null ? string.Empty : customBundleIdentifier.Trim();
+            if (string.Equals(chapterSelection, "all", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrEmpty(trimmed))
+                {
+                    throw new ArgumentException(
+                        "Cannot use a single custom bundle identifier '" + trimmed +
+                        "' when building all chapters; leave bundle_identifier blank to use " +
+                        "each chapter's default Bundle ID or build a single chapter.",
+                        nameof(customBundleIdentifier));
+                }
+
+                return profile.BundleIdentifier;
+            }
+
+            return string.IsNullOrEmpty(trimmed) ? profile.BundleIdentifier : trimmed;
+        }
+
         public static HigurashiChapterProfile ForProductName(string productName)
         {
             if (string.Equals(productName, Episode08.ProductName, StringComparison.OrdinalIgnoreCase))
