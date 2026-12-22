@@ -7,41 +7,31 @@ namespace Higurashi.IOS.Runtime.Input
 {
     public sealed class TouchInputBehaviour : MonoBehaviour
     {
-        private readonly TouchGestureInterpreter _interpreter = new TouchGestureInterpreter();
-        private readonly List<PointerSample> _samples = new List<PointerSample>(5);
-        private readonly HashSet<int> _uiPointerIds = new HashSet<int>();
+        private readonly TouchInputRouter _router = new TouchInputRouter();
+        private readonly List<PointerSample> _rawSamples = new List<PointerSample>(5);
+#if UNITY_EDITOR || UNITY_STANDALONE
         private bool _mouseIsDown;
+#endif
 
         public event Action<NovelInputAction> ActionRaised;
 
         public bool FastTraversalActive { get; set; }
+        public bool CanInterceptUiForFastStop { get; set; }
         public Func<Vector2, bool> UiHitTest { get; set; }
+
+        public bool FastStopArmed => _router.FastStopArmed;
+        public bool SuppressUiForFastStop => _router.SuppressUiForFastStop;
 
         private void Update()
         {
-            _samples.Clear();
+            _rawSamples.Clear();
 
             if (UnityEngine.Input.touchCount > 0)
             {
                 for (var i = 0; i < UnityEngine.Input.touchCount; i++)
                 {
                     var touch = UnityEngine.Input.GetTouch(i);
-                    var guiPoint = new Vector2(touch.position.x, Screen.height - touch.position.y);
-                    if (touch.phase == UnityEngine.TouchPhase.Began &&
-                        UiHitTest != null && UiHitTest(guiPoint))
-                    {
-                        _uiPointerIds.Add(touch.fingerId);
-                    }
-                    if (_uiPointerIds.Contains(touch.fingerId))
-                    {
-                        if (touch.phase == UnityEngine.TouchPhase.Ended ||
-                            touch.phase == UnityEngine.TouchPhase.Canceled)
-                        {
-                            _uiPointerIds.Remove(touch.fingerId);
-                        }
-                        continue;
-                    }
-                    _samples.Add(new PointerSample(
+                    _rawSamples.Add(new PointerSample(
                         touch.fingerId,
                         touch.position.x,
                         touch.position.y,
@@ -50,27 +40,49 @@ namespace Higurashi.IOS.Runtime.Input
             }
             else
             {
-                if (!_mouseIsDown && _uiPointerIds.Count > 0)
-                {
-                    // Prune orphaned UI finger IDs if iOS dropped Ended/Canceled.
-                    _uiPointerIds.Clear();
-                }
 #if UNITY_EDITOR || UNITY_STANDALONE
                 AddMouseFallback();
 #endif
             }
 
-            var action = _interpreter.ProcessFrame(
-                _samples,
+            ProcessRawSamples(
+                _rawSamples,
                 Screen.width,
                 Screen.height,
-                Time.realtimeSinceStartupAsDouble,
-                FastTraversalActive);
+                Time.realtimeSinceStartupAsDouble);
+        }
+
+        public NovelInputAction ProcessRawSamples(
+            IReadOnlyList<PointerSample> rawSamples,
+            float screenWidth,
+            float screenHeight,
+            double nowSeconds)
+        {
+            var action = _router.ProcessRawFrame(
+                rawSamples,
+                sample => IsUiHit(sample, screenHeight),
+                screenWidth,
+                screenHeight,
+                nowSeconds,
+                FastTraversalActive,
+                CanInterceptUiForFastStop);
 
             if (action != NovelInputAction.None)
             {
                 ActionRaised?.Invoke(action);
             }
+
+            return action;
+        }
+
+        private bool IsUiHit(PointerSample sample, float screenHeight)
+        {
+            if (UiHitTest == null)
+            {
+                return false;
+            }
+
+            return UiHitTest(new Vector2(sample.X, screenHeight - sample.Y));
         }
 
         private void OnApplicationFocus(bool hasFocus)
@@ -89,11 +101,13 @@ namespace Higurashi.IOS.Runtime.Input
             }
         }
 
-        private void ResetTouchState()
+        public void ResetTouchState()
         {
-            _uiPointerIds.Clear();
+#if UNITY_EDITOR || UNITY_STANDALONE
             _mouseIsDown = false;
-            _interpreter.Reset();
+#endif
+            _rawSamples.Clear();
+            _router.Reset();
         }
 
 #if UNITY_EDITOR || UNITY_STANDALONE
@@ -103,32 +117,16 @@ namespace Higurashi.IOS.Runtime.Input
             if (UnityEngine.Input.GetMouseButtonDown(0))
             {
                 _mouseIsDown = true;
-                if (UiHitTest != null && UiHitTest(new Vector2(position.x, Screen.height - position.y)))
-                {
-                    _uiPointerIds.Add(0);
-                }
-                if (_uiPointerIds.Contains(0))
-                {
-                    return;
-                }
-                _samples.Add(new PointerSample(0, position.x, position.y, PointerPhase.Began));
+                _rawSamples.Add(new PointerSample(0, position.x, position.y, PointerPhase.Began));
             }
             else if (UnityEngine.Input.GetMouseButtonUp(0))
             {
                 _mouseIsDown = false;
-                if (_uiPointerIds.Remove(0))
-                {
-                    return;
-                }
-                _samples.Add(new PointerSample(0, position.x, position.y, PointerPhase.Ended));
+                _rawSamples.Add(new PointerSample(0, position.x, position.y, PointerPhase.Ended));
             }
             else if (_mouseIsDown)
             {
-                if (_uiPointerIds.Contains(0))
-                {
-                    return;
-                }
-                _samples.Add(new PointerSample(0, position.x, position.y, PointerPhase.Stationary));
+                _rawSamples.Add(new PointerSample(0, position.x, position.y, PointerPhase.Stationary));
             }
         }
 #endif

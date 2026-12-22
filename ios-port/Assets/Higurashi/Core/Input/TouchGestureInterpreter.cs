@@ -39,10 +39,32 @@ namespace Higurashi.IOS.Input
             double nowSeconds,
             bool fastTraversalActive)
         {
+            return ProcessFrame(
+                samples,
+                screenWidth,
+                screenHeight,
+                nowSeconds,
+                fastTraversalActive,
+                totalRawActiveCount: -1);
+        }
+
+        public NovelInputAction ProcessFrame(
+            IReadOnlyList<PointerSample> samples,
+            float screenWidth,
+            float screenHeight,
+            double nowSeconds,
+            bool fastTraversalActive,
+            int totalRawActiveCount)
+        {
             if (screenWidth <= 0 || screenHeight <= 0)
             {
                 return NovelInputAction.None;
             }
+
+            var activeCount = CountActive(samples);
+            var effectiveActiveCount = totalRawActiveCount >= 0
+                ? Math.Max(activeCount, totalRawActiveCount)
+                : activeCount;
 
             // iOS may drop the final Ended/Canceled sample when Control Center,
             // a system gesture, or an application focus change interrupts a
@@ -59,7 +81,10 @@ namespace Higurashi.IOS.Input
                 {
                     _waitingForThreeFingerRelease = false;
                     _threeFingerIds.Clear();
-                    _fastStopArmed = true;
+                    if (effectiveActiveCount == 0)
+                    {
+                        _fastStopArmed = true;
+                    }
                 }
 
                 return NovelInputAction.None;
@@ -69,7 +94,7 @@ namespace Higurashi.IOS.Input
             {
                 _fastStopArmed = false;
             }
-            else if (!_fastStopArmed && !_trackingThreeFingerGesture && CountActive(samples) == 0)
+            else if (!_fastStopArmed && !_trackingThreeFingerGesture && effectiveActiveCount == 0)
             {
                 // Also covers fast traversal started from a visible toolbar button.
                 _fastStopArmed = true;
@@ -81,26 +106,25 @@ namespace Higurashi.IOS.Input
                 return NovelInputAction.StopFastTraversal;
             }
 
-            var activeCount = CountActive(samples);
-
             if (_trackingThreeFingerGesture)
             {
                 return ContinueThreeFingerGesture(samples, screenWidth, screenHeight);
             }
 
-            if (activeCount > 1)
+            if (effectiveActiveCount > 1)
             {
                 _suppressSinglePointerUntilAllReleased = true;
                 CancelSinglePointer();
             }
 
-            if (activeCount > 0 && _multiTouchCandidateStartedAt < 0 && !_multiTouchCandidateExpired)
+            if (effectiveActiveCount > 0 && _multiTouchCandidateStartedAt < 0 && !_multiTouchCandidateExpired)
             {
                 _multiTouchCandidateStartedAt = nowSeconds;
             }
 
             if (!_multiTouchCandidateExpired &&
                 activeCount == 3 &&
+                effectiveActiveCount == 3 &&
                 _multiTouchCandidateStartedAt >= 0 &&
                 nowSeconds - _multiTouchCandidateStartedAt <= ThreeFingerJoinWindowSeconds)
             {
@@ -108,7 +132,7 @@ namespace Higurashi.IOS.Input
                 return NovelInputAction.None;
             }
 
-            if (activeCount > 3 ||
+            if (effectiveActiveCount > 3 ||
                 (_multiTouchCandidateStartedAt >= 0 &&
                  nowSeconds - _multiTouchCandidateStartedAt > ThreeFingerJoinWindowSeconds))
             {
@@ -120,7 +144,7 @@ namespace Higurashi.IOS.Input
                 ? NovelInputAction.None
                 : ProcessSinglePointer(samples, screenWidth, screenHeight, nowSeconds);
 
-            if (activeCount == 0)
+            if (effectiveActiveCount == 0)
             {
                 _multiTouchCandidateStartedAt = -1;
                 _multiTouchCandidateExpired = false;
@@ -128,6 +152,12 @@ namespace Higurashi.IOS.Input
             }
 
             return singleAction;
+        }
+
+        public void ConsumeFastStop()
+        {
+            ResetOrdinaryGestureState();
+            _fastStopArmed = false;
         }
 
         public void Reset()

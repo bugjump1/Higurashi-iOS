@@ -402,6 +402,12 @@ namespace Higurashi.IOS.Runtime
             }
 
             _touchInput.FastTraversalActive = _fastTraversal.IsActive;
+            _touchInput.CanInterceptUiForFastStop = _runtime != null && _host != null &&
+                !IsModalVisible &&
+                !_host.TitleVisible && !_host.ChoiceVisible && !_host.HistoryVisible &&
+                !_host.MovieVisible && !_host.CreditsVisible && !_host.ChapterPreviewVisible &&
+                !_host.TipsChapterVisible && !_host.TipsListVisible &&
+                !_host.FragmentChapterVisible && !_host.FragmentListVisible;
             if (_host != null && _host.MovieVisible && _fastTraversal.IsActive)
             {
                 _autoPlayback.StopAll(_fastTraversal);

@@ -9,6 +9,7 @@
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Input\NovelInputAction.cs" Link="Core\NovelInputAction.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Input\PointerSample.cs" Link="Core\PointerSample.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Input\TouchGestureInterpreter.cs" Link="Core\TouchGestureInterpreter.cs" />
+    <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Input\TouchInputRouter.cs" Link="Core\TouchInputRouter.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Playback\FastTraversalController.cs" Link="Core\FastTraversalController.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Playback\CheckpointTimeline.cs" Link="Core\CheckpointTimeline.cs" />
     <Compile Include="..\..\ios-port\Assets\Higurashi\Core\Playback\AutoAdvanceScheduler.cs" Link="Core\AutoAdvanceScheduler.cs" />

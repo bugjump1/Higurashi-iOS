@@ -1862,20 +1862,21 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
+            var suppressForFastStop = _touchInput != null && _touchInput.SuppressUiForFastStop;
             var safe = GetGuiSafeArea();
             var scale = UiScale;
             var railWidth = 98f * scale;
             var buttonHeight = 44f * scale;
             var x = safe.xMax - railWidth - 12f * scale;
             var y = safe.y + safe.height * 0.52f;
-            if (PcButton(new Rect(x, y, railWidth, buttonHeight), _autoMode ? "自动中" : "自动", true))
+            if (HudButton(new Rect(x, y, railWidth, buttonHeight), _autoMode ? "自动中" : "自动", suppressForFastStop))
             {
                 ToggleAutoMode();
                 SuppressInput();
             }
             y += buttonHeight + 7f * scale;
-            if (PcButton(new Rect(x, y, railWidth, buttonHeight),
-                    _fastTraversal.IsActive ? "停止" : "快进", true))
+            if (HudButton(new Rect(x, y, railWidth, buttonHeight),
+                    _fastTraversal.IsActive ? "停止" : "快进", suppressForFastStop))
             {
                 if (_fastTraversal.IsActive)
                 {
@@ -1899,7 +1900,7 @@ namespace Higurashi.IOS.Runtime
                 SuppressInput();
             }
             y += buttonHeight + 7f * scale;
-            if (PcButton(new Rect(x, y, railWidth, buttonHeight), "记录", true))
+            if (HudButton(new Rect(x, y, railWidth, buttonHeight), "记录", suppressForFastStop))
             {
                 _autoPlayback.StopAll(_fastTraversal);
                 _host.HistoryVisible = !_host.HistoryVisible;
@@ -1910,7 +1911,7 @@ namespace Higurashi.IOS.Runtime
                 SuppressInput();
             }
             y += buttonHeight + 7f * scale;
-            if (PcButton(new Rect(x, y, railWidth, buttonHeight), "菜单", true))
+            if (HudButton(new Rect(x, y, railWidth, buttonHeight), "菜单", suppressForFastStop))
             {
                 _systemMenuVisible = true;
                 _autoPlayback.StopFastTraversal(_fastTraversal);
@@ -1922,19 +1923,24 @@ namespace Higurashi.IOS.Runtime
             {
                 var quickWidth = 150f * scale;
                 var quickY = safe.yMax - 43f * scale;
-                if (PcButton(new Rect(safe.xMax - quickWidth * 2f - 22f * scale, quickY,
-                        quickWidth, 35f * scale), "快速保存", true))
+                if (HudButton(new Rect(safe.xMax - quickWidth * 2f - 22f * scale, quickY,
+                        quickWidth, 35f * scale), "快速保存", suppressForFastStop))
                 {
                     SaveQuickGame();
                     SuppressInput();
                 }
-                if (PcButton(new Rect(safe.xMax - quickWidth - 12f * scale, quickY,
-                        quickWidth, 35f * scale), "快速读取", true))
+                if (HudButton(new Rect(safe.xMax - quickWidth - 12f * scale, quickY,
+                        quickWidth, 35f * scale), "快速读取", suppressForFastStop))
                 {
                     LoadLatestQuickGame();
                     SuppressInput();
                 }
             }
+        }
+
+        private bool HudButton(Rect rect, string text, bool suppressForFastStop)
+        {
+            return PcButton(rect, text, true) && !suppressForFastStop;
         }
 
         private void DrawSystemMenu()

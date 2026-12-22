@@ -130,7 +130,8 @@ internal static class Program
             RuntimeSessionOverlayStateClearsAllStaleCheckpointsAcrossFaultAndReimport,
             SaveFileReplacerSafeDeletePreventsOldBackupResurrectionAndIsolatesRecovery,
             BurikoValidityFlagsDefaultToAllowedAndRoundTripAcrossSavesAndResets,
-            ScriptInputValidityPolicySeparatesCanInputCanSkipEndrollAndWaitForInput
+            ScriptInputValidityPolicySeparatesCanInputCanSkipEndrollAndWaitForInput,
+            TouchInputRouterSuppressesMixedHudStoryMultiTouchAndConsumesFastStopOnHud
         };
 
         foreach (var test in tests)
@@ -5126,6 +5127,104 @@ internal static class Program
         True(ScriptInputValidityPolicy.CanManualAdvance(BurikoBlockReason.WaitForTime, false, endrollVisible: true));
         True(ScriptInputValidityPolicy.ShouldSkipTimedWaitInDrive(true, false, endrollVisible: true));
         True(!ScriptInputValidityPolicy.ShouldStopActiveFastForward(FastTraversalMode.Forward, false, endrollVisible: true));
+    }
+
+    private static void TouchInputRouterSuppressesMixedHudStoryMultiTouchAndConsumesFastStopOnHud()
+    {
+        const float W = 1600f;
+        const float H = 900f;
+        // HUD quick-save / rail sits on the right/bottom (x >= 1250 or y <= 60 in Unity touch coords).
+        Func<PointerSample, bool> isHud = s => s.X >= 1250f || s.Y <= 60f;
+        var router = new TouchInputRouter();
+
+        // 1. Codex repro: finger 0 holds HUD Quick Save, finger 1 taps story and lifts first -> MUST NOT Advance.
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 1320, 25, PointerPhase.Began) }, isHud, W, H, 1.00, false, true));
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 1320, 25, PointerPhase.Stationary), P(1, 600, 450, PointerPhase.Began) },
+            isHud, W, H, 1.05, false, true));
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 1320, 25, PointerPhase.Stationary), P(1, 602, 451, PointerPhase.Ended) },
+            isHud, W, H, 1.12, false, true));
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 1320, 25, PointerPhase.Ended) }, isHud, W, H, 1.20, false, true));
+        True(!router.SuppressUiForFastStop);
+
+        // 2. Reverse order: finger 1 presses story first, finger 0 joins on HUD, finger 1 releases -> MUST NOT Advance.
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(1, 600, 450, PointerPhase.Began) }, isHud, W, H, 2.00, false, true));
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(1, 600, 450, PointerPhase.Stationary), P(0, 1520, 300, PointerPhase.Began) },
+            isHud, W, H, 2.05, false, true));
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(1, 601, 450, PointerPhase.Ended), P(0, 1520, 300, PointerPhase.Stationary) },
+            isHud, W, H, 2.10, false, true));
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 1520, 300, PointerPhase.Ended) }, isHud, W, H, 2.18, false, true));
+
+        // 3. Same-frame simultaneous HUD + story press -> suppressed until both release.
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 1320, 25, PointerPhase.Began), P(1, 500, 400, PointerPhase.Began) },
+            isHud, W, H, 3.00, false, true));
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 1320, 25, PointerPhase.Ended), P(1, 500, 400, PointerPhase.Ended) },
+            isHud, W, H, 3.08, false, true));
+
+        // 4. Normal single-finger story tap still advances after all fingers released.
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 600, 450, PointerPhase.Began) }, isHud, W, H, 4.00, false, true));
+        Equal(NovelInputAction.Advance, router.ProcessRawFrame(
+            new[] { P(0, 601, 450, PointerPhase.Ended) }, isHud, W, H, 4.08, false, true));
+
+        // 5. Fast traversal armed -> touching HUD Quick Save stops immediately AND suppresses HUD button through Ended!
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            Array.Empty<PointerSample>(), isHud, W, H, 5.00, fastTraversalActive: true, canInterceptUiForFastStop: true));
+        True(router.FastStopArmed);
+        Equal(NovelInputAction.StopFastTraversal, router.ProcessRawFrame(
+            new[] { P(0, 1320, 25, PointerPhase.Began) }, isHud, W, H, 5.10, fastTraversalActive: true, canInterceptUiForFastStop: true));
+        True(router.SuppressUiForFastStop);
+        // Holding still suppresses HUD and does not emit story actions.
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 1320, 25, PointerPhase.Stationary) }, isHud, W, H, 5.15, fastTraversalActive: false, canInterceptUiForFastStop: true));
+        True(router.SuppressUiForFastStop);
+        // Exact release frame STILL suppresses HUD MouseUp so Quick Save is NOT triggered!
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 1320, 25, PointerPhase.Ended) }, isHud, W, H, 5.20, fastTraversalActive: false, canInterceptUiForFastStop: true));
+        True(router.SuppressUiForFastStop);
+        // Next frame clears suppression so normal HUD clicks resume cleanly.
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            Array.Empty<PointerSample>(), isHud, W, H, 5.25, fastTraversalActive: false, canInterceptUiForFastStop: true));
+        True(!router.SuppressUiForFastStop);
+
+        // 6. Fast traversal armed -> touching story stops immediately and release does NOT trigger extra Advance.
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            Array.Empty<PointerSample>(), isHud, W, H, 6.00, fastTraversalActive: true, canInterceptUiForFastStop: true));
+        True(router.FastStopArmed);
+        Equal(NovelInputAction.StopFastTraversal, router.ProcessRawFrame(
+            new[] { P(2, 600, 450, PointerPhase.Began) }, isHud, W, H, 6.05, fastTraversalActive: true, canInterceptUiForFastStop: true));
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(2, 600, 450, PointerPhase.Ended) }, isHud, W, H, 6.10, fastTraversalActive: false, canInterceptUiForFastStop: true));
+
+        // 7. Legitimate 3-finger fast-forward in story area still works, and Canceled + fingerId reuse + Reset stay clean.
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 900, 450, PointerPhase.Began), P(1, 920, 450, PointerPhase.Began), P(2, 940, 450, PointerPhase.Began) },
+            isHud, W, H, 7.00, false, true));
+        Equal(NovelInputAction.StartFastForward, router.ProcessRawFrame(
+            new[] { P(0, 600, 450, PointerPhase.Moved), P(1, 620, 450, PointerPhase.Moved), P(2, 640, 450, PointerPhase.Moved) },
+            isHud, W, H, 7.08, false, true));
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 600, 450, PointerPhase.Canceled), P(1, 620, 450, PointerPhase.Canceled), P(2, 640, 450, PointerPhase.Canceled) },
+            isHud, W, H, 7.12, true, true));
+        True(router.FastStopArmed);
+
+        // Finger ID 0 reused immediately after focus reset -> works cleanly as a single tap.
+        router.Reset();
+        True(!router.FastStopArmed);
+        True(!router.SuppressUiForFastStop);
+        Equal(NovelInputAction.None, router.ProcessRawFrame(
+            new[] { P(0, 500, 450, PointerPhase.Began) }, isHud, W, H, 8.00, false, true));
+        Equal(NovelInputAction.Advance, router.ProcessRawFrame(
+            new[] { P(0, 500, 450, PointerPhase.Ended) }, isHud, W, H, 8.08, false, true));
     }
 
     private sealed class DictionaryScriptRepository : IBurikoScriptRepository
