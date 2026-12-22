@@ -407,6 +407,13 @@ namespace Higurashi.IOS.Runtime
                 _autoPlayback.StopAll(_fastTraversal);
                 _touchInput.FastTraversalActive = false;
             }
+            if (_runtime != null && _host != null &&
+                ScriptInputValidityPolicy.ShouldStopActiveFastForward(
+                    _fastTraversal.Mode, _runtime.CanSkip, _host.EndrollVisible))
+            {
+                _autoPlayback.StopFastTraversal(_fastTraversal);
+                _touchInput.FastTraversalActive = false;
+            }
             UpdateHistoryTouchScroll();
             _fastTraversal.Tick(Time.unscaledDeltaTime, this);
             UpdateEndrollMode();
@@ -686,6 +693,15 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
+            if (!ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+                    action, _runtime.BlockReason, _runtime.CanInput, _runtime.CanSkip))
+            {
+                HigurashiDiagnosticLog.Info("Input",
+                    "Blocked action=" + action + " canInput=" + _runtime.CanInput +
+                    " canSkip=" + _runtime.CanSkip + " " + RuntimeLocation());
+                return;
+            }
+
             switch (action)
             {
                 case NovelInputAction.StartFastForward:
@@ -842,6 +858,21 @@ namespace Higurashi.IOS.Runtime
                 return false;
             }
 
+            var isFastForwardStep = _fastTraversal.Mode == FastTraversalMode.Forward;
+            if (isFastForwardStep)
+            {
+                if (!ScriptInputValidityPolicy.CanSkip(_runtime.CanSkip, _host.EndrollVisible))
+                {
+                    _autoPlayback.StopFastTraversal(_fastTraversal);
+                    return false;
+                }
+            }
+            else if (!ScriptInputValidityPolicy.CanManualAdvance(
+                         _runtime.BlockReason, _runtime.CanInput, _host.EndrollVisible))
+            {
+                return false;
+            }
+
             if (_timeline.CanMoveNext)
             {
                 // Continue from the restored interpreter state. Replaying future
@@ -862,10 +893,12 @@ namespace Higurashi.IOS.Runtime
             _host.StopVoices();
             var skippedTimedWait = _runtime.BlockReason == BurikoBlockReason.WaitForTime;
 
+            var skipTimedWaits = isFastForwardStep &&
+                                 ScriptInputValidityPolicy.CanSkip(_runtime.CanSkip, _host.EndrollVisible);
             if (_runtime.BlockReason == BurikoBlockReason.Host && _host.SkipBlockingAnimation())
             {
                 _runtime.ResumeInput();
-                if (!DriveRuntime(_fastTraversal.IsActive))
+                if (!DriveRuntime(skipTimedWaits))
                 {
                     return false;
                 }
@@ -884,7 +917,7 @@ namespace Higurashi.IOS.Runtime
             }
 
             var previousSerial = _host.DialogueSerial;
-            if (!DriveRuntime(_fastTraversal.IsActive) || _runtime == null || _host == null)
+            if (!DriveRuntime(skipTimedWaits) || _runtime == null || _host == null)
             {
                 return false;
             }
@@ -1000,6 +1033,13 @@ namespace Higurashi.IOS.Runtime
                 {
                     _runtime.RunUntilBlocked();
                     UpdateEndrollMode();
+                }
+
+                if (ScriptInputValidityPolicy.ShouldStopActiveFastForward(
+                        _fastTraversal.Mode, _runtime.CanSkip, _host.EndrollVisible))
+                {
+                    _autoPlayback.StopFastTraversal(_fastTraversal);
+                    skipTimedWaits = false;
                 }
 
                 if (_runtime.BlockReason == BurikoBlockReason.Faulted)
@@ -1122,7 +1162,9 @@ namespace Higurashi.IOS.Runtime
                     return true;
                 }
 
-                if (_runtime.BlockReason == BurikoBlockReason.WaitForTime && skipTimedWaits)
+                if (_runtime.BlockReason == BurikoBlockReason.WaitForTime &&
+                    ScriptInputValidityPolicy.ShouldSkipTimedWaitInDrive(
+                        skipTimedWaits, _runtime.CanSkip, _host.EndrollVisible))
                 {
                     _runtime.AdvanceTime(int.MaxValue);
                     continue;

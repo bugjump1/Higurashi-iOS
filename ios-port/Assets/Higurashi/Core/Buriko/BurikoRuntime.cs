@@ -31,6 +31,11 @@ namespace Higurashi.IOS.Buriko
         public int CurrentLine => _current?.LineNumber ?? 0;
         public int CallDepth => _callStack.Count + (_current == null ? 0 : 1);
         public int RemainingWaitMilliseconds => _remainingWaitMilliseconds;
+        // Absent local flags default to allowed (true) so new games, legacy saves,
+        // generated saves, and post-ResetLocalFlags runs stay interactive until a
+        // script explicitly calls SetValidityOfSkipping(FALSE) / SetValidityOfInput(FALSE).
+        public bool CanSkip => Memory.GetLocalFlagOrDefault("__CanSkip", 1) != 0;
+        public bool CanInput => Memory.GetLocalFlagOrDefault("__CanInput", 1) != 0;
 
         /// <summary>
         /// Returns an independent top-to-bottom snapshot of active script names

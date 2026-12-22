@@ -128,7 +128,9 @@ internal static class Program
             StartupLifecycleControllerPreservesInitialFaultAndGatesReimportWithoutRetryLoop,
             StartupLifecycleControllerShortCircuitsInstallProbeAcrossRunningIdleAndImportFrames,
             RuntimeSessionOverlayStateClearsAllStaleCheckpointsAcrossFaultAndReimport,
-            SaveFileReplacerSafeDeletePreventsOldBackupResurrectionAndIsolatesRecovery
+            SaveFileReplacerSafeDeletePreventsOldBackupResurrectionAndIsolatesRecovery,
+            BurikoValidityFlagsDefaultToAllowedAndRoundTripAcrossSavesAndResets,
+            ScriptInputValidityPolicySeparatesCanInputCanSkipEndrollAndWaitForInput
         };
 
         foreach (var test in tests)
@@ -5007,6 +5009,123 @@ internal static class Program
         {
             Directory.Delete(directory, true);
         }
+    }
+
+    private static void BurikoValidityFlagsDefaultToAllowedAndRoundTripAcrossSavesAndResets()
+    {
+        BurikoOperationCatalog.ConfigureForEpisode(1);
+        byte[] bytecode;
+        using (var data = new MemoryStream())
+        using (var writer = new BinaryWriter(data, Encoding.UTF8, true))
+        {
+            writer.Write((short)1);
+            writer.Write(10);
+            WriteOperation(writer, 14, () => WriteBoolValue(writer, false)); // SetValidityOfInput(FALSE)
+            WriteOperation(writer, 10, () => WriteIntValue(writer, 1000));   // Wait(1000)
+            WriteOperation(writer, 14, () => WriteBoolValue(writer, true));  // SetValidityOfInput(TRUE)
+            WriteOperation(writer, 12, () => WriteBoolValue(writer, false)); // SetValidityOfSkipping(FALSE)
+            WriteOperation(writer, 10, () => WriteIntValue(writer, 5000));   // Wait(5000)
+            WriteOperation(writer, 12, () => WriteBoolValue(writer, true));  // SetValidityOfSkipping(TRUE)
+            writer.Write((short)0);
+            bytecode = data.ToArray();
+        }
+        var script = WrapScript(bytecode);
+
+        var repo = new DictionaryScriptRepository(("init", script));
+        var runtime = new BurikoRuntime(repo, new CapturingHost());
+
+        // Absent local flags in a fresh runtime MUST default to allowed (true).
+        True(!runtime.Memory.HasLocalFlag("__CanInput"));
+        True(!runtime.Memory.HasLocalFlag("__CanSkip"));
+        True(runtime.CanInput);
+        True(runtime.CanSkip);
+
+        runtime.Start("init");
+        Equal(BurikoBlockReason.WaitForTime, runtime.RunUntilBlocked());
+        Equal(1000, runtime.RemainingWaitMilliseconds);
+        True(runtime.Memory.HasLocalFlag("__CanInput"));
+        True(!runtime.CanInput);
+        True(runtime.CanSkip);
+
+        // Persistent state preserves explicit 0 across save/load without altering format.
+        byte[] persisted;
+        using (var ms = new MemoryStream())
+        {
+            runtime.WritePersistentState(ms);
+            persisted = ms.ToArray();
+        }
+        var restored = new BurikoRuntime(repo, new CapturingHost());
+        using (var ms = new MemoryStream(persisted))
+        {
+            restored.ReadPersistentState(ms);
+        }
+        True(!restored.CanInput);
+        True(restored.CanSkip);
+        Equal(1000, restored.RemainingWaitMilliseconds);
+
+        // Natural timer progression advances into SetValidityOfInput(TRUE) + SetValidityOfSkipping(FALSE) + Wait(5000).
+        restored.AdvanceTime(1000);
+        Equal(BurikoBlockReason.WaitForTime, restored.RunUntilBlocked());
+        Equal(5000, restored.RemainingWaitMilliseconds);
+        True(restored.CanInput);
+        True(!restored.CanSkip);
+
+        // ResetLocalFlags (new game / chapter jump / title) restores default-allowed state.
+        restored.Memory.ResetLocalFlags();
+        True(!restored.Memory.HasLocalFlag("__CanInput"));
+        True(!restored.Memory.HasLocalFlag("__CanSkip"));
+        True(restored.CanInput);
+        True(restored.CanSkip);
+    }
+
+    private static void ScriptInputValidityPolicySeparatesCanInputCanSkipEndrollAndWaitForInput()
+    {
+        // 1. EP01 onik_000:255 (CanInput=false, CanSkip=true, WaitForTime):
+        // Manual tap/advance and starting fast-forward/rewind/history/toggle are blocked,
+        // while stopping traversal remains allowed and WaitForInput never softlocks.
+        True(!ScriptInputValidityPolicy.CanManualAdvance(BurikoBlockReason.WaitForTime, false, false));
+        True(!ScriptInputValidityPolicy.CanManualAdvance(BurikoBlockReason.Host, false, false));
+        True(ScriptInputValidityPolicy.CanManualAdvance(BurikoBlockReason.WaitForInput, false, false));
+        True(!ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+            NovelInputAction.Advance, BurikoBlockReason.WaitForTime, false, true));
+        True(!ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+            NovelInputAction.StartFastForward, BurikoBlockReason.WaitForTime, false, true));
+        True(!ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+            NovelInputAction.StartFastRewind, BurikoBlockReason.WaitForTime, false, true));
+        True(!ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+            NovelInputAction.PreviousTextBox, BurikoBlockReason.WaitForTime, false, true));
+        True(!ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+            NovelInputAction.OpenHistory, BurikoBlockReason.WaitForTime, false, true));
+        True(!ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+            NovelInputAction.ToggleTextWindow, BurikoBlockReason.WaitForTime, false, true));
+        True(ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+            NovelInputAction.StopFastTraversal, BurikoBlockReason.WaitForTime, false, false));
+
+        // 2. EP06 _tsum_001:4082 (CanInput=true, CanSkip=false, WaitForTime 5000ms):
+        // Fast-forward stops and cannot skip timed waits, while manual tap stays allowed (PC semantics).
+        True(ScriptInputValidityPolicy.ShouldStopActiveFastForward(FastTraversalMode.Forward, false, false));
+        True(!ScriptInputValidityPolicy.ShouldStopActiveFastForward(FastTraversalMode.Rewind, false, false));
+        True(!ScriptInputValidityPolicy.ShouldSkipTimedWaitInDrive(true, false, false));
+        True(!ScriptInputValidityPolicy.CanStartFastForward(true, false, false));
+        True(ScriptInputValidityPolicy.CanManualAdvance(BurikoBlockReason.WaitForTime, true, false));
+        True(ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+            NovelInputAction.Advance, BurikoBlockReason.WaitForTime, true, false));
+        True(!ScriptInputValidityPolicy.CanHandleNormalGameplayAction(
+            NovelInputAction.StartFastForward, BurikoBlockReason.WaitForTime, true, false));
+
+        // 3. EP04 hima_002:1551-1608 (CanInput=false, CanSkip=false):
+        // Both manual advance and fast-forward/timed-wait skip are blocked.
+        True(!ScriptInputValidityPolicy.CanManualAdvance(BurikoBlockReason.WaitForTime, false, false));
+        True(!ScriptInputValidityPolicy.CanManualAdvance(BurikoBlockReason.Host, false, false));
+        True(!ScriptInputValidityPolicy.ShouldSkipTimedWaitInDrive(true, false, false));
+        True(ScriptInputValidityPolicy.ShouldStopActiveFastForward(FastTraversalMode.Forward, false, false));
+
+        // 4. Confirmed iOS endroll skip experience (06c1267) remains preserved during EndrollVisible.
+        True(ScriptInputValidityPolicy.CanSkip(false, endrollVisible: true));
+        True(ScriptInputValidityPolicy.CanStartFastForward(false, false, endrollVisible: true));
+        True(ScriptInputValidityPolicy.CanManualAdvance(BurikoBlockReason.WaitForTime, false, endrollVisible: true));
+        True(ScriptInputValidityPolicy.ShouldSkipTimedWaitInDrive(true, false, endrollVisible: true));
+        True(!ScriptInputValidityPolicy.ShouldStopActiveFastForward(FastTraversalMode.Forward, false, endrollVisible: true));
     }
 
     private sealed class DictionaryScriptRepository : IBurikoScriptRepository

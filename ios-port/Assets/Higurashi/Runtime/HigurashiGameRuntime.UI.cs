@@ -1877,10 +1877,24 @@ namespace Higurashi.IOS.Runtime
             if (PcButton(new Rect(x, y, railWidth, buttonHeight),
                     _fastTraversal.IsActive ? "停止" : "快进", true))
             {
-                if (_autoPlayback.ToggleHudFastForward(_fastTraversal))
+                if (_fastTraversal.IsActive)
                 {
-                    _host.StopVoices();
-                    _host.HistoryVisible = false;
+                    _autoPlayback.ToggleHudFastForward(_fastTraversal);
+                }
+                else if (ScriptInputValidityPolicy.CanStartFastForward(
+                             _runtime.CanInput, _runtime.CanSkip, _host.EndrollVisible))
+                {
+                    if (_autoPlayback.ToggleHudFastForward(_fastTraversal))
+                    {
+                        _host.StopVoices();
+                        _host.HistoryVisible = false;
+                    }
+                }
+                else
+                {
+                    HigurashiDiagnosticLog.Info("Input",
+                        "Blocked HUD fast-forward canInput=" + _runtime.CanInput +
+                        " canSkip=" + _runtime.CanSkip + " " + RuntimeLocation());
                 }
                 SuppressInput();
             }

@@ -56,6 +56,9 @@ namespace Higurashi.IOS.Buriko
         public int GetGlobalFlag(string name) => GetFlag(_globalFlags, name);
         public int GetLocalFlag(string name) => GetFlag(_localFlags, name);
         public bool HasGlobalFlag(string name) => _globalFlags.ContainsKey(name);
+        public bool HasLocalFlag(string name) => _localFlags.ContainsKey(name);
+        public int GetLocalFlagOrDefault(string name, int defaultValue) =>
+            name != null && _localFlags.TryGetValue(name, out var value) ? value : defaultValue;
         public void SetGlobalFlag(string name, int value) => _globalFlags[name] = value;
         public void SetLocalFlag(string name, int value) => _localFlags[name] = value;
 
