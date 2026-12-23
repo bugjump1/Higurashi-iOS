@@ -50,3 +50,6 @@ tools/**/obj/
 
 # Local security-scanner plugin state.
 .mimosa/
+
+# Local AI agent skills/workflow config stay local; never publish.
+.agents/
