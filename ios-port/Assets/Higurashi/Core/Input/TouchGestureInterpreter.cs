@@ -86,8 +86,30 @@ namespace Higurashi.IOS.Input
                     _threeFingerIds.Clear();
                     if (effectiveActiveCount == 0)
                     {
-                        _fastStopArmed = true;
+                        _multiTouchCandidateStartedAt = -1;
+                        _multiTouchCandidateExpired = false;
+                        _suppressSinglePointerUntilAllReleased = false;
+                        if (fastTraversalActive)
+                        {
+                            _fastStopArmed = true;
+                            _fastStopArmedForNewTouch = false;
+                        }
+                        else
+                        {
+                            _fastStopArmed = false;
+                            _fastStopArmedForNewTouch = false;
+                        }
                     }
+                    else if (!fastTraversalActive)
+                    {
+                        _fastStopArmed = false;
+                        _fastStopArmedForNewTouch = false;
+                    }
+                }
+                else if (!fastTraversalActive)
+                {
+                    _fastStopArmed = false;
+                    _fastStopArmedForNewTouch = false;
                 }
 
                 return NovelInputAction.None;

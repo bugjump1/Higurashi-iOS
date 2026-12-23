@@ -39,6 +39,29 @@ namespace Higurashi.IOS.Playback
         }
 
         /// <summary>
+        /// Returns true when an active fast traversal (forward or rewind) has
+        /// reached a non-traversable boundary (blocking menu/overlay, OP,
+        /// credits, title, modal, completed, or faulted state) and must stop on
+        /// the same frame instead of waiting for the next traversal tick.
+        /// Normal dialogue, timed waits, non-menu host animations, and endroll
+        /// keep <paramref name="canTraverseGameplay"/> true.
+        /// </summary>
+        public static bool ShouldStopActiveFastTraversalAtBoundary(
+            FastTraversalMode mode,
+            BurikoBlockReason blockReason,
+            bool canTraverseGameplay)
+        {
+            if (mode == FastTraversalMode.Normal)
+            {
+                return false;
+            }
+
+            return !canTraverseGameplay ||
+                   blockReason == BurikoBlockReason.Completed ||
+                   blockReason == BurikoBlockReason.Faulted;
+        }
+
+        /// <summary>
         /// Decides whether an in-flight <c>DriveRuntime</c> loop may collapse a
         /// timed <c>Wait(...)</c>. Re-evaluated per loop iteration so a script
         /// calling <c>SetValidityOfSkipping(FALSE)</c> mid-step immediately

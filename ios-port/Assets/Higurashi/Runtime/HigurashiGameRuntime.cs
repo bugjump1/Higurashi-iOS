@@ -412,12 +412,8 @@ namespace Higurashi.IOS.Runtime
                 UpdateEpisodeEightCreditsAutoAdvance();
             }
 
+            StopFastTraversalIfBoundaryBlocked();
             SyncTouchInputTraversalState();
-            if (_host != null && _host.MovieVisible && _fastTraversal.IsActive)
-            {
-                _autoPlayback.StopAll(_fastTraversal);
-                SyncTouchInputTraversalState();
-            }
             if (_runtime != null && _host != null &&
                 ScriptInputValidityPolicy.ShouldStopActiveFastForward(
                     _fastTraversal.Mode, _runtime.CanSkip, _host.EndrollVisible))
@@ -428,10 +424,7 @@ namespace Higurashi.IOS.Runtime
             UpdateHistoryTouchScroll();
             _fastTraversal.Tick(Time.unscaledDeltaTime, this);
             UpdateEndrollMode();
-            if (_host != null && _host.MovieVisible && _fastTraversal.IsActive)
-            {
-                _autoPlayback.StopAll(_fastTraversal);
-            }
+            StopFastTraversalIfBoundaryBlocked();
             SyncTouchInputTraversalState();
             if (_showHelpWhenGameplayStarts && _host != null && _host.GameplayUiVisible &&
                 _host.SavingEnabled && _host.InterfaceEnabled &&
@@ -663,6 +656,26 @@ namespace Higurashi.IOS.Runtime
                 !_host.MovieVisible && !_host.CreditsVisible && !_host.ChapterPreviewVisible &&
                 !_host.TipsChapterVisible && !_host.TipsListVisible &&
                 !_host.FragmentChapterVisible && !_host.FragmentListVisible;
+        }
+
+        private bool CanContinueFastTraversal()
+        {
+            return CanStopGameplayFastTraversal() &&
+                _runtime.BlockReason != BurikoBlockReason.Completed &&
+                _runtime.BlockReason != BurikoBlockReason.Faulted;
+        }
+
+        private void StopFastTraversalIfBoundaryBlocked()
+        {
+            if (_fastTraversal.IsActive &&
+                ScriptInputValidityPolicy.ShouldStopActiveFastTraversalAtBoundary(
+                    _fastTraversal.Mode,
+                    _runtime == null ? BurikoBlockReason.Faulted : _runtime.BlockReason,
+                    CanStopGameplayFastTraversal()))
+            {
+                _autoPlayback.StopAll(_fastTraversal);
+                SyncTouchInputTraversalState();
+            }
         }
 
         private void SyncTouchInputTraversalState()
@@ -950,6 +963,11 @@ namespace Higurashi.IOS.Runtime
                     return false;
                 }
                 CaptureDialogueCheckpoint();
+                if (!CanContinueFastTraversal())
+                {
+                    StopFastTraversalIfBoundaryBlocked();
+                    return false;
+                }
                 return true;
             }
 
@@ -969,14 +987,17 @@ namespace Higurashi.IOS.Runtime
                 return false;
             }
             CaptureDialogueCheckpoint();
+            if (!CanContinueFastTraversal())
+            {
+                StopFastTraversalIfBoundaryBlocked();
+                return false;
+            }
             var advanced = _host.DialogueSerial != previousSerial ||
                            _runtime.BlockReason == BurikoBlockReason.Completed || skippedTimedWait;
             if (!advanced && _fastTraversal.IsActive &&
                 _runtime.BlockReason != BurikoBlockReason.Completed &&
                 _runtime.BlockReason != BurikoBlockReason.Faulted &&
-                !_host.TitleVisible && !_host.CreditsVisible && !_host.ChoiceVisible &&
-                !_host.FragmentChapterVisible && !_host.FragmentListVisible &&
-                !_host.TipsChapterVisible && !_host.TipsListVisible)
+                CanStopGameplayFastTraversal())
             {
                 // Voice-bearing lines can contain an intermediate non-dialogue boundary.
                 // Keep traversal alive and retry on the next rendered frame instead of
@@ -1104,6 +1125,7 @@ namespace Higurashi.IOS.Runtime
 
                 if (TryRestoreTipsLibraryBeforeFlowTransition())
                 {
+                    StopFastTraversalIfBoundaryBlocked();
                     return true;
                 }
 
@@ -1189,6 +1211,7 @@ namespace Higurashi.IOS.Runtime
                         _runtime.BlockReason == BurikoBlockReason.Completed))
                 {
                     RestoreTipsLibraryReturnState();
+                    StopFastTraversalIfBoundaryBlocked();
                     return true;
                 }
 
@@ -1203,6 +1226,7 @@ namespace Higurashi.IOS.Runtime
                     ClearTimelineForBoundary();
                     CloseAllModals();
                     _extrasVisible = true;
+                    StopFastTraversalIfBoundaryBlocked();
                     SuppressInput();
                     HigurashiDiagnosticLog.Info("Bonus",
                         "Returned to extras after " + BonusContentScript);
@@ -1232,6 +1256,7 @@ namespace Higurashi.IOS.Runtime
                     }
                     _runtimeStatus = fault;
                 }
+                StopFastTraversalIfBoundaryBlocked();
                 return true;
             }
 
@@ -2850,6 +2875,7 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
+            _autoPlayback.StopAll(_fastTraversal);
             _badEndingState.OnChoiceSelected(badEndingChoice);
             if (badEndingChoice)
             {
