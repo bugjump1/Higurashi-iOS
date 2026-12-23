@@ -19,6 +19,7 @@ namespace Higurashi.IOS.Input
         private bool _trackingThreeFingerGesture;
         private bool _waitingForThreeFingerRelease;
         private bool _fastStopArmed;
+        private bool _fastStopArmedForNewTouch;
         private bool _suppressSinglePointerUntilAllReleased;
         private bool _multiTouchCandidateExpired;
         private double _multiTouchCandidateStartedAt = -1;
@@ -30,7 +31,9 @@ namespace Higurashi.IOS.Input
         private float _singlePointerStartX;
         private float _singlePointerStartY;
 
-        public bool FastStopArmed => _fastStopArmed;
+        public bool FastStopArmed => _fastStopArmed || _fastStopArmedForNewTouch;
+
+        internal bool IsFullyArmedForFastStop => _fastStopArmed;
 
         public NovelInputAction ProcessFrame(
             IReadOnlyList<PointerSample> samples,
@@ -93,16 +96,20 @@ namespace Higurashi.IOS.Input
             if (!fastTraversalActive)
             {
                 _fastStopArmed = false;
+                _fastStopArmedForNewTouch = false;
             }
             else if (!_fastStopArmed && !_trackingThreeFingerGesture && effectiveActiveCount == 0)
             {
                 // Also covers fast traversal started from a visible toolbar button.
                 _fastStopArmed = true;
+                _fastStopArmedForNewTouch = false;
             }
-            else if (_fastStopArmed && HasNewStoppingTouch(samples))
+            else if ((_fastStopArmed && HasNewStoppingTouch(samples)) ||
+                     (_fastStopArmedForNewTouch && HasBeganTouch(samples)))
             {
                 ResetOrdinaryGestureState();
                 _fastStopArmed = false;
+                _fastStopArmedForNewTouch = false;
                 return NovelInputAction.StopFastTraversal;
             }
 
@@ -154,16 +161,32 @@ namespace Higurashi.IOS.Input
             return singleAction;
         }
 
+        public void ArmFastStopForExternalStart()
+        {
+            if (!_trackingThreeFingerGesture && !_waitingForThreeFingerRelease && !_fastStopArmed)
+            {
+                _fastStopArmedForNewTouch = true;
+            }
+        }
+
+        public void DisarmFastStop()
+        {
+            _fastStopArmed = false;
+            _fastStopArmedForNewTouch = false;
+        }
+
         public void ConsumeFastStop()
         {
             ResetOrdinaryGestureState();
             _fastStopArmed = false;
+            _fastStopArmedForNewTouch = false;
         }
 
         public void Reset()
         {
             ResetOrdinaryGestureState();
             _fastStopArmed = false;
+            _fastStopArmedForNewTouch = false;
         }
 
         private NovelInputAction ContinueThreeFingerGesture(
@@ -347,6 +370,19 @@ namespace Higurashi.IOS.Input
             for (var i = 0; i < samples.Count; i++)
             {
                 if (samples[i].Phase == PointerPhase.Began || samples[i].Phase == PointerPhase.Moved)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool HasBeganTouch(IReadOnlyList<PointerSample> samples)
+        {
+            for (var i = 0; i < samples.Count; i++)
+            {
+                if (samples[i].Phase == PointerPhase.Began)
                 {
                     return true;
                 }

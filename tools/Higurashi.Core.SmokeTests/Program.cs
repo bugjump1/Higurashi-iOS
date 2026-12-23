@@ -132,6 +132,8 @@ internal static class Program
             BurikoValidityFlagsDefaultToAllowedAndRoundTripAcrossSavesAndResets,
             ScriptInputValidityPolicySeparatesCanInputCanSkipEndrollAndWaitForInput,
             TouchInputRouterSuppressesMixedHudStoryMultiTouchAndConsumesFastStopOnHud,
+            HudFastForwardStopsImmediatelyOnFirstSecondAndThirdFramesUnderBothUpdateOrders,
+            ExternalFastStartRejectsResidualMovedPreservesThreeFingerAndProtectsSuppressionAndOverlays,
             ChapterBundleIdentifierPolicyRejectsSingleOverrideForAllModeAndPreservesDefaults
         };
 
@@ -5226,6 +5228,330 @@ internal static class Program
             new[] { P(0, 500, 450, PointerPhase.Began) }, isHud, W, H, 8.00, false, true));
         Equal(NovelInputAction.Advance, router.ProcessRawFrame(
             new[] { P(0, 500, 450, PointerPhase.Ended) }, isHud, W, H, 8.08, false, true));
+    }
+
+    private static void HudFastForwardStopsImmediatelyOnFirstSecondAndThirdFramesUnderBothUpdateOrders()
+    {
+        const float W = 1600f;
+        const float H = 900f;
+        // Bottom-right quick buttons + right rail HUD matching DrawGameplayControls at 1600x900.
+        Func<PointerSample, bool> isHud = s =>
+            (s.X >= 1270f && s.Y <= 60f) ||
+            (s.X >= 1470f && s.Y >= 170f && s.Y <= 440f);
+
+        var targets = new (string Name, float X, float Y, bool IsHudTarget)[]
+        {
+            ("Story", 600f, 450f, false),
+            ("QuickSave", 1320f, 25f, true),
+            ("QuickLoad", 1500f, 25f, true),
+            ("Auto", 1530f, 400f, true),
+            ("Stop", 1530f, 345f, true),
+            ("Menu", 1530f, 240f, true),
+        };
+
+        var updateOrders = new[] { true, false }; // true = TouchInput.Update before Runtime.Update
+        var stopFrameOffsets = new[] { 1, 2, 3 }; // F101, F102, F103 after F100 HUD start
+
+        foreach (var touchRunsFirst in updateOrders)
+        {
+            foreach (var offset in stopFrameOffsets)
+            {
+                foreach (var target in targets)
+                {
+                    var router = new TouchInputRouter();
+                    var fastTraversal = new FastTraversalController();
+                    var autoPlayback = new AutoPlaybackController();
+                    var fastTraversalActiveSynced = false;
+                    var canInterceptUi = true;
+                    var suppressUntilFrame = 0;
+                    var extraAdvances = 0;
+
+                    fastTraversal.ModeChanged += mode =>
+                    {
+                        if (mode == FastTraversalMode.Normal)
+                        {
+                            fastTraversalActiveSynced = false;
+                            router.NotifyFastTraversalStopped();
+                        }
+                        else
+                        {
+                            fastTraversalActiveSynced = true;
+                        }
+                    };
+
+                    void HandleInputLikeRuntime(NovelInputAction action, int frameCount)
+                    {
+                        if (action == NovelInputAction.None)
+                        {
+                            return;
+                        }
+                        var suppressed = frameCount <= suppressUntilFrame;
+                        if (suppressed &&
+                            !ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+                                action, fastTraversal.IsActive, canInterceptUi))
+                        {
+                            return;
+                        }
+                        if (action == NovelInputAction.StopFastTraversal)
+                        {
+                            autoPlayback.StopFastTraversal(fastTraversal);
+                        }
+                        else if (action == NovelInputAction.Advance)
+                        {
+                            extraAdvances++;
+                        }
+                    }
+
+                    // F99 -> F100: finger 0 taps HUD Fast Forward and lifts in F100 Update; F100 OnGUI starts traversal.
+                    Equal(NovelInputAction.None, router.ProcessRawFrame(
+                        new[] { P(0, 1530f, 345f, PointerPhase.Began) }, isHud, W, H, 1.00,
+                        fastTraversalActiveSynced, canInterceptUi));
+                    Equal(NovelInputAction.None, router.ProcessRawFrame(
+                        new[] { P(0, 1530f, 345f, PointerPhase.Ended) }, isHud, W, H, 1.05,
+                        fastTraversalActiveSynced, canInterceptUi));
+
+                    // F100 OnGUI HUD "快进" click -> immediate sync + external arm + SuppressInput(100 + 2).
+                    True(autoPlayback.ToggleHudFastForward(fastTraversal));
+                    True(fastTraversal.IsActive);
+                    fastTraversalActiveSynced = fastTraversal.IsActive;
+                    router.NotifyExternalFastTraversalStarted();
+                    suppressUntilFrame = 102;
+                    True(router.FastStopArmed);
+
+                    // Intervening empty frames before stopFrame = 100 + offset.
+                    var stopFrame = 100 + offset;
+                    for (var f = 101; f < stopFrame; f++)
+                    {
+                        if (!touchRunsFirst)
+                        {
+                            fastTraversalActiveSynced = fastTraversal.IsActive;
+                        }
+                        var emptyAction = router.ProcessRawFrame(
+                            Array.Empty<PointerSample>(), isHud, W, H, 1.05 + (f - 100) * 0.02,
+                            fastTraversalActiveSynced, canInterceptUi);
+                        Equal(NovelInputAction.None, emptyAction);
+                        if (touchRunsFirst)
+                        {
+                            fastTraversalActiveSynced = fastTraversal.IsActive;
+                        }
+                        True(fastTraversal.IsActive);
+                    }
+
+                    // Stop frame (F101, F102, or F103): fresh Began on target MUST stop fast traversal.
+                    if (!touchRunsFirst)
+                    {
+                        fastTraversalActiveSynced = fastTraversal.IsActive;
+                    }
+                    var stopAction = router.ProcessRawFrame(
+                        new[] { P(0, target.X, target.Y, PointerPhase.Began) },
+                        isHud, W, H, 1.05 + offset * 0.02,
+                        fastTraversalActiveSynced, canInterceptUi);
+                    Equal(NovelInputAction.StopFastTraversal, stopAction);
+                    HandleInputLikeRuntime(stopAction, stopFrame);
+                    if (touchRunsFirst)
+                    {
+                        fastTraversalActiveSynced = fastTraversal.IsActive;
+                    }
+
+                    True(!fastTraversal.IsActive);
+                    True(!fastTraversalActiveSynced);
+                    True(router.SuppressUiForFastStop);
+
+                    // Release frame (Ended): MUST NOT emit story Advance AND MUST still suppress HUD button click!
+                    var releaseAction = router.ProcessRawFrame(
+                        new[] { P(0, target.X, target.Y, PointerPhase.Ended) },
+                        isHud, W, H, 1.05 + (offset + 1) * 0.02,
+                        fastTraversalActiveSynced, canInterceptUi);
+                    Equal(NovelInputAction.None, releaseAction);
+                    HandleInputLikeRuntime(releaseAction, stopFrame + 1);
+                    var releaseClickAllowed = !router.SuppressUiForFastStop;
+                    True(!releaseClickAllowed);
+                    Equal(0, extraAdvances);
+
+                    // Next idle frame clears suppression; ordinary non-fast-traversal HUD click works normally.
+                    Equal(NovelInputAction.None, router.ProcessRawFrame(
+                        Array.Empty<PointerSample>(), isHud, W, H, 1.05 + (offset + 2) * 0.02,
+                        fastTraversalActiveSynced, canInterceptUi));
+                    True(!router.SuppressUiForFastStop);
+
+                    if (target.IsHudTarget)
+                    {
+                        Equal(NovelInputAction.None, router.ProcessRawFrame(
+                            new[] { P(0, target.X, target.Y, PointerPhase.Began) },
+                            isHud, W, H, 2.00, false, true));
+                        Equal(NovelInputAction.None, router.ProcessRawFrame(
+                            new[] { P(0, target.X, target.Y, PointerPhase.Ended) },
+                            isHud, W, H, 2.05, false, true));
+                        True(!router.SuppressUiForFastStop);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void ExternalFastStartRejectsResidualMovedPreservesThreeFingerAndProtectsSuppressionAndOverlays()
+    {
+        const float W = 1600f;
+        const float H = 900f;
+        Func<PointerSample, bool> isHud = s =>
+            (s.X >= 1270f && s.Y <= 60f) ||
+            (s.X >= 1470f && s.Y >= 170f && s.Y <= 440f);
+
+        // 1. Residual launch touch Moved/Stationary/Ended on F101 after HUD start MUST NOT stop traversal.
+        {
+            var router = new TouchInputRouter();
+            var fastTraversal = new FastTraversalController();
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[] { P(0, 1530f, 345f, PointerPhase.Began) }, isHud, W, H, 1.00, false, true));
+            fastTraversal.StartForward();
+            router.NotifyExternalFastTraversalStarted();
+
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[] { P(0, 1532f, 345f, PointerPhase.Moved) }, isHud, W, H, 1.02, true, true));
+            True(fastTraversal.IsActive);
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[] { P(0, 1532f, 345f, PointerPhase.Stationary) }, isHud, W, H, 1.04, true, true));
+            True(fastTraversal.IsActive);
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[] { P(0, 1532f, 345f, PointerPhase.Ended) }, isHud, W, H, 1.06, true, true));
+            True(fastTraversal.IsActive);
+            True(router.FastStopArmed);
+
+            // A subsequent new Began stops immediately.
+            Equal(NovelInputAction.StopFastTraversal, router.ProcessRawFrame(
+                new[] { P(0, 600f, 450f, PointerPhase.Began) }, isHud, W, H, 1.10, true, true));
+            fastTraversal.Stop();
+            router.NotifyFastTraversalStopped();
+            True(!fastTraversal.IsActive);
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[] { P(0, 600f, 450f, PointerPhase.Ended) }, isHud, W, H, 1.14, false, true));
+        }
+
+        // 2. Multi-finger stop + Canceled release + fingerId reuse + focus Reset recovery.
+        {
+            var router = new TouchInputRouter();
+            router.NotifyExternalFastTraversalStarted();
+            Equal(NovelInputAction.StopFastTraversal, router.ProcessRawFrame(
+                new[] { P(1, 600f, 450f, PointerPhase.Began), P(2, 1320f, 25f, PointerPhase.Began) },
+                isHud, W, H, 2.00, true, true));
+            True(router.SuppressUiForFastStop);
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[] { P(1, 600f, 450f, PointerPhase.Ended), P(2, 1320f, 25f, PointerPhase.Stationary) },
+                isHud, W, H, 2.04, false, true));
+            True(router.SuppressUiForFastStop);
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[] { P(2, 1320f, 25f, PointerPhase.Canceled) },
+                isHud, W, H, 2.08, false, true));
+            True(router.SuppressUiForFastStop);
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                Array.Empty<PointerSample>(), isHud, W, H, 2.12, false, true));
+            True(!router.SuppressUiForFastStop);
+
+            // Immediate reuse of fingerId 1 after stop works normally.
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[] { P(1, 600f, 450f, PointerPhase.Began) }, isHud, W, H, 2.20, false, true));
+            Equal(NovelInputAction.Advance, router.ProcessRawFrame(
+                new[] { P(1, 600f, 450f, PointerPhase.Ended) }, isHud, W, H, 2.25, false, true));
+
+            // Focus loss during external arm clears state cleanly and recovers on next frame.
+            router.NotifyExternalFastTraversalStarted();
+            True(router.FastStopArmed);
+            router.Reset();
+            True(!router.FastStopArmed);
+            True(!router.SuppressUiForFastStop);
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                Array.Empty<PointerSample>(), isHud, W, H, 3.00, true, true));
+            True(router.FastStopArmed);
+        }
+
+        // 3. Three-finger start (Forward & Rewind) preserves release protection even if external arm is called.
+        foreach (var isForward in new[] { true, false })
+        {
+            var router = new TouchInputRouter();
+            var fastTraversal = new FastTraversalController();
+            var startX = isForward ? 900f : 400f;
+            var endX = isForward ? 550f : 750f;
+            var expectedStart = isForward ? NovelInputAction.StartFastForward : NovelInputAction.StartFastRewind;
+
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[]
+                {
+                    P(0, startX, 450f, PointerPhase.Began),
+                    P(1, startX + 20f, 450f, PointerPhase.Began),
+                    P(2, startX + 40f, 450f, PointerPhase.Began)
+                }, isHud, W, H, 4.00, false, true));
+            Equal(expectedStart, router.ProcessRawFrame(
+                new[]
+                {
+                    P(0, endX, 450f, PointerPhase.Moved),
+                    P(1, endX + 20f, 450f, PointerPhase.Moved),
+                    P(2, endX + 40f, 450f, PointerPhase.Moved)
+                }, isHud, W, H, 4.06, false, true));
+            if (isForward) fastTraversal.StartForward(); else fastTraversal.StartRewind();
+            router.NotifyExternalFastTraversalStarted(); // Must NOT override _waitingForThreeFingerRelease!
+            True(!router.FastStopArmed);
+
+            // Launching fingers still held/moving MUST NOT stop traversal.
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[]
+                {
+                    P(0, endX - 10f, 450f, PointerPhase.Moved),
+                    P(1, endX + 10f, 450f, PointerPhase.Stationary),
+                    P(2, endX + 30f, 450f, PointerPhase.Ended)
+                }, isHud, W, H, 4.10, true, true));
+            True(fastTraversal.IsActive);
+            True(!router.FastStopArmed);
+
+            // All 3 fingers release -> now armed.
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[]
+                {
+                    P(0, endX - 10f, 450f, PointerPhase.Ended),
+                    P(1, endX + 10f, 450f, PointerPhase.Ended)
+                }, isHud, W, H, 4.15, true, true));
+            True(router.FastStopArmed);
+            Equal(NovelInputAction.StopFastTraversal, router.ProcessRawFrame(
+                new[] { P(0, 600f, 450f, PointerPhase.Began) }, isHud, W, H, 4.20, true, true));
+            fastTraversal.Stop();
+            True(!fastTraversal.IsActive);
+        }
+
+        // 4. Natural stop on Choice / TIPS / Fragment / OP disarms router immediately so overlay taps are never swallowed.
+        {
+            var router = new TouchInputRouter();
+            router.NotifyExternalFastTraversalStarted();
+            True(router.FastStopArmed);
+            router.NotifyFastTraversalStopped();
+            True(!router.FastStopArmed);
+            // OP full-screen tap (canInterceptUi=false, isHud=false) works as normal Advance after stop.
+            Func<PointerSample, bool> opHit = _ => false;
+            Equal(NovelInputAction.None, router.ProcessRawFrame(
+                new[] { P(0, 600f, 450f, PointerPhase.Began) }, opHit, W, H, 5.00, false, false));
+            Equal(NovelInputAction.Advance, router.ProcessRawFrame(
+                new[] { P(0, 600f, 450f, PointerPhase.Ended) }, opHit, W, H, 5.05, false, false));
+            True(!router.SuppressUiForFastStop);
+        }
+
+        // 5. ScriptInputValidityPolicy.ShouldBypassInputSuppression keeps SuppressInput protection for everything except active gameplay/endroll StopFastTraversal.
+        True(ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+            NovelInputAction.StopFastTraversal, fastTraversalActive: true, canStopGameplayFastTraversal: true));
+        True(!ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+            NovelInputAction.StopFastTraversal, fastTraversalActive: false, canStopGameplayFastTraversal: true));
+        // OP / Choice / TIPS / Fragment / Modal / Title -> canStopGameplayFastTraversal=false -> NEVER bypass!
+        True(!ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+            NovelInputAction.StopFastTraversal, fastTraversalActive: true, canStopGameplayFastTraversal: false));
+        True(!ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+            NovelInputAction.Advance, fastTraversalActive: true, canStopGameplayFastTraversal: true));
+        True(!ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+            NovelInputAction.PreviousTextBox, fastTraversalActive: true, canStopGameplayFastTraversal: true));
+        True(!ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+            NovelInputAction.OpenHistory, fastTraversalActive: true, canStopGameplayFastTraversal: true));
+        True(!ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+            NovelInputAction.ToggleTextWindow, fastTraversalActive: true, canStopGameplayFastTraversal: true));
+        True(!ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+            NovelInputAction.StartFastForward, fastTraversalActive: true, canStopGameplayFastTraversal: true));
+        True(!ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+            NovelInputAction.StartFastRewind, fastTraversalActive: true, canStopGameplayFastTraversal: true));
     }
 
     private static void ChapterBundleIdentifierPolicyRejectsSingleOverrideForAllModeAndPreservesDefaults()

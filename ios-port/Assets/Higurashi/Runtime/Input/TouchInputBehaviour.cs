@@ -22,6 +22,18 @@ namespace Higurashi.IOS.Runtime.Input
         public bool FastStopArmed => _router.FastStopArmed;
         public bool SuppressUiForFastStop => _router.SuppressUiForFastStop;
 
+        public void NotifyExternalFastTraversalStarted()
+        {
+            FastTraversalActive = true;
+            _router.NotifyExternalFastTraversalStarted();
+        }
+
+        public void NotifyFastTraversalStopped()
+        {
+            FastTraversalActive = false;
+            _router.NotifyFastTraversalStopped();
+        }
+
         private void Update()
         {
             _rawSamples.Clear();

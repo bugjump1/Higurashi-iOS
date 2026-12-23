@@ -75,6 +75,23 @@ namespace Higurashi.IOS.Playback
         }
 
         /// <summary>
+        /// Allows a legitimate <see cref="NovelInputAction.StopFastTraversal"/>
+        /// to stop an active gameplay or endroll fast traversal immediately even
+        /// during the short post-UI-button input-suppression window, while
+        /// keeping ordinary actions (Advance, PreviousTextBox, menus, choices,
+        /// OP skip) protected against touch pass-through.
+        /// </summary>
+        public static bool ShouldBypassInputSuppression(
+            NovelInputAction action,
+            bool fastTraversalActive,
+            bool canStopGameplayFastTraversal)
+        {
+            return action == NovelInputAction.StopFastTraversal &&
+                   fastTraversalActive &&
+                   canStopGameplayFastTraversal;
+        }
+
+        /// <summary>
         /// Gates normal-gameplay gestures (outside Movie, Title, Choice, TIPS,
         /// Fragment, Credits, Endroll, History, and modals).
         /// <see cref="NovelInputAction.StopFastTraversal"/> is always allowed so

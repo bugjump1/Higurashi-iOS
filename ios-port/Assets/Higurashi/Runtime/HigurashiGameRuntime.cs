@@ -275,6 +275,17 @@ namespace Higurashi.IOS.Runtime
             _touchInput.UiHitTest = UiConsumesPoint;
             _fastTraversal.ModeChanged += mode =>
             {
+                if (_touchInput != null)
+                {
+                    if (mode == FastTraversalMode.Normal)
+                    {
+                        _touchInput.NotifyFastTraversalStopped();
+                    }
+                    else
+                    {
+                        _touchInput.FastTraversalActive = true;
+                    }
+                }
                 if (_runtime != null && !_initializationFailed)
                 {
                     _runtimeStatus = "Traversal: " + mode;
@@ -401,28 +412,27 @@ namespace Higurashi.IOS.Runtime
                 UpdateEpisodeEightCreditsAutoAdvance();
             }
 
-            _touchInput.FastTraversalActive = _fastTraversal.IsActive;
-            _touchInput.CanInterceptUiForFastStop = _runtime != null && _host != null &&
-                !IsModalVisible &&
-                !_host.TitleVisible && !_host.ChoiceVisible && !_host.HistoryVisible &&
-                !_host.MovieVisible && !_host.CreditsVisible && !_host.ChapterPreviewVisible &&
-                !_host.TipsChapterVisible && !_host.TipsListVisible &&
-                !_host.FragmentChapterVisible && !_host.FragmentListVisible;
+            SyncTouchInputTraversalState();
             if (_host != null && _host.MovieVisible && _fastTraversal.IsActive)
             {
                 _autoPlayback.StopAll(_fastTraversal);
-                _touchInput.FastTraversalActive = false;
+                SyncTouchInputTraversalState();
             }
             if (_runtime != null && _host != null &&
                 ScriptInputValidityPolicy.ShouldStopActiveFastForward(
                     _fastTraversal.Mode, _runtime.CanSkip, _host.EndrollVisible))
             {
                 _autoPlayback.StopFastTraversal(_fastTraversal);
-                _touchInput.FastTraversalActive = false;
+                SyncTouchInputTraversalState();
             }
             UpdateHistoryTouchScroll();
             _fastTraversal.Tick(Time.unscaledDeltaTime, this);
             UpdateEndrollMode();
+            if (_host != null && _host.MovieVisible && _fastTraversal.IsActive)
+            {
+                _autoPlayback.StopAll(_fastTraversal);
+            }
+            SyncTouchInputTraversalState();
             if (_showHelpWhenGameplayStarts && _host != null && _host.GameplayUiVisible &&
                 _host.SavingEnabled && _host.InterfaceEnabled &&
                 _runtime != null && _runtime.BlockReason == BurikoBlockReason.WaitForInput &&
@@ -576,7 +586,7 @@ namespace Higurashi.IOS.Runtime
             _autoPlayback.StopAll(_fastTraversal);
             if (_touchInput != null)
             {
-                _touchInput.FastTraversalActive = false;
+                _touchInput.NotifyFastTraversalStopped();
             }
             _session.ResetAll();
             _timeline.Clear();
@@ -645,9 +655,40 @@ namespace Higurashi.IOS.Runtime
                 _dataPack.IsRunning, _dataPack.LastImportSucceeded);
         }
 
+        private bool CanStopGameplayFastTraversal()
+        {
+            return _runtime != null && _host != null &&
+                !IsModalVisible &&
+                !_host.TitleVisible && !_host.ChoiceVisible && !_host.HistoryVisible &&
+                !_host.MovieVisible && !_host.CreditsVisible && !_host.ChapterPreviewVisible &&
+                !_host.TipsChapterVisible && !_host.TipsListVisible &&
+                !_host.FragmentChapterVisible && !_host.FragmentListVisible;
+        }
+
+        private void SyncTouchInputTraversalState()
+        {
+            if (_touchInput == null)
+            {
+                return;
+            }
+
+            _touchInput.FastTraversalActive = _fastTraversal.IsActive;
+            _touchInput.CanInterceptUiForFastStop = CanStopGameplayFastTraversal();
+        }
+
         private void HandleInput(NovelInputAction action)
         {
-            if (Time.frameCount <= _suppressInputUntilFrame || _runtime == null || _host == null)
+            if (_runtime == null || _host == null)
+            {
+                return;
+            }
+
+            var inputSuppressed = Time.frameCount <= _suppressInputUntilFrame;
+            if (inputSuppressed &&
+                !ScriptInputValidityPolicy.ShouldBypassInputSuppression(
+                    action,
+                    _fastTraversal.IsActive,
+                    CanStopGameplayFastTraversal()))
             {
                 return;
             }

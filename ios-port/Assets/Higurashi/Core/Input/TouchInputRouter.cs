@@ -85,9 +85,16 @@ namespace Higurashi.IOS.Input
             // Priority 1: When fast traversal is armed to stop, any new touch
             // over story OR (during gameplay/endroll) over HUD stops traversal
             // immediately and consumes all current touches until release.
+            // When armed immediately after an external (HUD) start without an
+            // intervening zero-touch frame, only a fresh Began stops traversal
+            // so residual Moved samples from the launching touch never stop it.
             if (fastTraversalActive &&
                 _interpreter.FastStopArmed &&
-                HasInterceptableStoppingTouch(rawSamples, isUiHit, canInterceptUiForFastStop))
+                HasInterceptableStoppingTouch(
+                    rawSamples,
+                    isUiHit,
+                    canInterceptUiForFastStop,
+                    requireBeganOnly: !_interpreter.IsFullyArmedForFastStop))
             {
                 for (var i = 0; i < rawSamples.Count; i++)
                 {
@@ -149,6 +156,16 @@ namespace Higurashi.IOS.Input
                 totalRawActiveCount: rawActiveCount);
         }
 
+        public void NotifyExternalFastTraversalStarted()
+        {
+            _interpreter.ArmFastStopForExternalStart();
+        }
+
+        public void NotifyFastTraversalStopped()
+        {
+            _interpreter.DisarmFastStop();
+        }
+
         public void Reset()
         {
             _uiPointerIds.Clear();
@@ -161,12 +178,20 @@ namespace Higurashi.IOS.Input
         private bool HasInterceptableStoppingTouch(
             IReadOnlyList<PointerSample> rawSamples,
             Func<PointerSample, bool> isUiHit,
-            bool canInterceptUiForFastStop)
+            bool canInterceptUiForFastStop,
+            bool requireBeganOnly)
         {
             for (var i = 0; i < rawSamples.Count; i++)
             {
                 var sample = rawSamples[i];
-                if (sample.Phase != PointerPhase.Began && sample.Phase != PointerPhase.Moved)
+                if (requireBeganOnly)
+                {
+                    if (sample.Phase != PointerPhase.Began)
+                    {
+                        continue;
+                    }
+                }
+                else if (sample.Phase != PointerPhase.Began && sample.Phase != PointerPhase.Moved)
                 {
                     continue;
                 }

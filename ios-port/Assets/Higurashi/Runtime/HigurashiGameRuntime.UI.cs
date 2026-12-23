@@ -1889,6 +1889,11 @@ namespace Higurashi.IOS.Runtime
                     {
                         _host.StopVoices();
                         _host.HistoryVisible = false;
+                        SyncTouchInputTraversalState();
+                        if (_touchInput != null)
+                        {
+                            _touchInput.NotifyExternalFastTraversalStarted();
+                        }
                     }
                 }
                 else
