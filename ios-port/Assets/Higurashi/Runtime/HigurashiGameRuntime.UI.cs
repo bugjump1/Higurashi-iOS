@@ -1008,7 +1008,7 @@ namespace Higurashi.IOS.Runtime
             var preview = _host.GetTipPreview(entry, _runtime.Memory, selected);
             if (preview != null)
             {
-                GUI.DrawTexture(rect, preview, ScaleMode.StretchToFill, true);
+                GUI.DrawTexture(rect, preview, ScaleMode.ScaleToFit, true);
                 FillRect(rect, new Color(0f, 0f, 0f, selected ? 0.04f : 0.16f));
             }
             else
@@ -1255,19 +1255,20 @@ namespace Higurashi.IOS.Runtime
 
         private void DrawFragmentListScreen()
         {
-            var safe = GetGuiSafeArea();
             if (_saveLoadVisible)
             {
                 DrawSaveLoadScreen();
                 return;
             }
 
-            DrawModalShade(safe);
-            var scale = UiScale;
-            var panel = new Rect(safe.x + safe.width * 0.045f, safe.y + safe.height * 0.055f,
-                safe.width * 0.91f, safe.height * 0.89f);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "碎片列表");
+            // The script supplies the current kakera_back scene. Keep it visible.
+            var panel = GetContentRect();
+            var scale = Mathf.Min(UiScale, panel.height / 768f);
+            var selected = _host.GetSelectedFragment();
+            var heading = selected == null ? "碎片之海" : selected.Id.ToString("00") + "　" + selected.Title;
+            var headingRect = new Rect(panel.x + panel.width * 0.18f, panel.y + panel.height * 0.04f,
+                panel.width * 0.64f, panel.height * 0.11f);
+            DrawShadowLabel(headingRect, heading, FitWrappedLabelStyle(_panelTitleStyle, heading, headingRect, 14));
             var tutorialPending = PlayerPrefs.GetInt(FragmentTutorialSeenKey, 0) == 0;
             var continuationNoticePending = _fragment51ContinuationNoticeVisible;
             var previousGuiEnabled = GUI.enabled;
@@ -1279,15 +1280,10 @@ namespace Higurashi.IOS.Runtime
             var entries = _host.GetVisibleFragments(_runtime.Memory);
             var pageCount = Mathf.Max(1, Mathf.CeilToInt(entries.Count / 8f));
             var page = Mathf.Clamp(_host.FragmentPage, 0, pageCount - 1);
-            var gridX = panel.x + 22f * scale;
-            var gridY = panel.y + 65f * scale;
-            var gridWidth = panel.width - 44f * scale;
-            var gridHeight = Mathf.Min(panel.height * 0.40f, 220f * scale);
+            var unit = Mathf.Min(panel.width / 1024f, panel.height / 768f);
+            var gridX = panel.center.x - 504f * unit;
+            var gridY = panel.y + 149f * unit;
             const int columns = 4;
-            const int rows = 2;
-            var gap = 8f * scale;
-            var cardWidth = (gridWidth - gap * (columns - 1)) / columns;
-            var cardHeight = (gridHeight - gap * (rows - 1)) / rows;
             var first = page * 8;
             for (var i = 0; i < 8; i++)
             {
@@ -1298,15 +1294,16 @@ namespace Higurashi.IOS.Runtime
                 }
                 var column = i % columns;
                 var row = i / columns;
-                var card = new Rect(gridX + column * (cardWidth + gap),
-                    gridY + row * (cardHeight + gap), cardWidth, cardHeight);
+                var card = new Rect(gridX + column * 256f * unit,
+                    gridY + row * 176f * unit, 240f * unit, 150f * unit);
                 DrawFragmentEntry(card, entries[entryIndex]);
             }
 
             var footerHeight = Mathf.Max(44f, 46f * scale);
             var footerY = panel.yMax - footerHeight - 18f * scale;
-            var info = new Rect(panel.x + 22f * scale, gridY + gridHeight + 14f * scale,
-                panel.width - 44f * scale, footerY - gridY - gridHeight - 26f * scale);
+            var infoTop = gridY + 338f * unit;
+            var info = new Rect(panel.x + 18f * scale, infoTop,
+                panel.width - 36f * scale, footerY - infoTop - 12f * scale);
             DrawFragmentDetails(info);
 
             var sideInset = 22f * scale;
@@ -1339,10 +1336,8 @@ namespace Higurashi.IOS.Runtime
                 (centerWidth - centerGap * 2f) / 3f);
             var centerGroupWidth = centerButtonWidth * 3f + centerGap * 2f;
             var centerX = centerLeft + (centerWidth - centerGroupWidth) * 0.5f;
-            var pageHeight = Mathf.Max(20f, 24f * scale);
-            var pageGap = Mathf.Max(5f, 7f * scale);
-            GUI.Label(new Rect(centerLeft, footerY - pageHeight - pageGap,
-                centerWidth, pageHeight),
+            GUI.Label(new Rect(panel.x + panel.width * 0.83f, headingRect.y,
+                panel.width * 0.16f, headingRect.height),
                 (page + 1).ToString() + " / " + pageCount.ToString(), _panelTitleStyle);
             if (FittedPcButton(new Rect(centerX, footerY,
                     centerButtonWidth, footerHeight), "返回总览", 11))
@@ -1401,7 +1396,21 @@ namespace Higurashi.IOS.Runtime
             FillRect(rect, border);
             var label = entry.Id.ToString("00") + "  " + FragmentStateLabel(state, available) +
                 "\n" + (entry.Title ?? string.Empty);
-            if (GUI.Button(Inset(rect, Mathf.Max(2f, 2f * UiScale)), label, _pcSmallButtonStyle))
+            var face = Inset(rect, Mathf.Max(1f, 2f * UiScale));
+            var art = _host.GetFragmentPreview(entry.Id, selected);
+            if (art != null)
+            {
+                GUI.DrawTexture(face, art, ScaleMode.StretchToFill, true);
+                var overlay = _host.GetFragmentOverlay(state);
+                if (overlay != null) GUI.DrawTexture(face, overlay, ScaleMode.StretchToFill, true);
+                var badge = new Rect(face.x, face.y, face.width * 0.57f, face.height * 0.23f);
+                FillRect(badge, new Color(0.04f, 0.02f, 0.08f, 0.84f));
+                var status = entry.Id.ToString("00") + " " + FragmentStateLabel(state, available);
+                GUI.Label(badge, status, FitWrappedLabelStyle(_panelTitleStyle, status, badge, 10));
+            }
+            // Locked cards stay selectable for prerequisite inspection, never for playback.
+            if (art != null ? GUI.Button(rect, GUIContent.none, GUIStyle.none)
+                            : FittedPcButton(face, label, 11))
             {
                 if (selected && available)
                 {
@@ -1417,32 +1426,36 @@ namespace Higurashi.IOS.Runtime
 
         private void DrawFragmentDetails(Rect rect)
         {
-            DrawPcModalPanel(rect);
-            var scale = UiScale;
+            FillRect(rect, new Color(0.055f, 0.022f, 0.09f, 0.84f));
+            var scale = Mathf.Min(UiScale, rect.height / 172f);
             var entry = _host.GetSelectedFragment();
             if (entry == null)
             {
-                GUI.Label(Inset(rect, 18f * scale), "轻触上方碎片，查看它的状态和解锁条件。",
+                GUI.Label(Inset(rect, 12f * scale), "轻触上方碎片，查看它的状态和解锁条件。",
                     _panelTitleStyle);
                 return;
             }
 
-            var state = _host.GetFragmentViewState(entry, _runtime.Memory);
             var available = _host.AreFragmentPrerequisitesMet(entry, _runtime.Memory);
-            var header = entry.Id.ToString("00") + "　" + (entry.Title ?? string.Empty) +
-                "　[" + FragmentStateLabel(state, available) + "]";
-            GUI.Label(new Rect(rect.x + 18f * scale, rect.y + 10f * scale,
-                rect.width - 36f * scale, 32f * scale), header, _panelTitleStyle);
-
-            var actionWidth = Mathf.Min(220f * scale, rect.width * 0.29f);
-            var textRect = new Rect(rect.x + 22f * scale, rect.y + 48f * scale,
-                rect.width - actionWidth - 58f * scale, rect.height - 58f * scale);
-            var detail = "说明：" + (entry.Description ?? string.Empty) + "\n\n前置碎片：\n" +
-                _host.FragmentPrerequisiteSummary(entry, _runtime.Memory);
-            GUI.Label(textRect, detail, _statusStyle);
-
-            var actionRect = new Rect(rect.xMax - actionWidth - 18f * scale,
-                rect.yMax - 52f * scale, actionWidth, 38f * scale);
+            var textRect = new Rect(rect.x + 14f * scale, rect.y + 8f * scale,
+                rect.width * 0.46f, rect.height * 0.61f);
+            var detail = "碎片说明\n" + (entry.Description ?? string.Empty);
+            GUI.Label(textRect, detail, FitWrappedLabelStyle(_statusStyle, detail, textRect, 10));
+            var requirements = _host.FragmentPrerequisiteSummary(entry, _runtime.Memory);
+            var lines = requirements.Split('\n');
+            var columns = lines.Length > 4 ? 2 : 1;
+            var rows = (lines.Length + columns - 1) / columns;
+            var width = rect.width * 0.49f / columns;
+            for (var col = 0; col < columns; col++)
+            {
+                var column = new Rect(rect.center.x + col * width, rect.y + 8f * scale,
+                    width, rect.height - 16f * scale);
+                var text = (col == 0 ? "前置碎片\n" : "\n") +
+                    string.Join("\n", lines, col * rows, Mathf.Min(rows, lines.Length - col * rows));
+                GUI.Label(column, text, FitWrappedLabelStyle(_statusStyle, text, column, 10));
+            }
+            var actionRect = new Rect(textRect.x, rect.yMax - 54f * scale,
+                textRect.width, 46f * scale);
             if (available)
             {
                 if (PcButton(actionRect, "阅读此碎片", true))
@@ -2317,7 +2330,6 @@ namespace Higurashi.IOS.Runtime
                 ExportDiagnosticLog();
                 SuppressInput();
             }
-            y += buttonHeight + 15f * scale;
 
             x = width + columnGap;
             y = 0f;

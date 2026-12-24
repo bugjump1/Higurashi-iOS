@@ -2,6 +2,10 @@
 Higurashi When They Cry 01/
 game files/
 ios-port/Assets/Branding/AppIcon.png
+# External chapter UI assets must never be imported by Unity.
+/ios-port/Assets/**/TipsPreviews/
+/ios-port/Assets/**/FragmentPreviews/
+/ios-port/Assets/**/MobileUI/
 
 # Local-only tools and reference source.
 .tools/

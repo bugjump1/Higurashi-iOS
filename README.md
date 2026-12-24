@@ -66,6 +66,8 @@ IPA 未签名，不能像普通文件一样直接安装。请根据自己的设�
 
 LiveContainer 中的系统文件选择器行为取决于容器版本和设置。如果文件可见但无法选择，请按 LiveContainer 的说明启用文件导入兼容功能。
 
+首次导入请使用与本章对应的新版完整 ZIP，其中包含 TIPS 中文标题、缩略图及第八章专属的碎片预览图。
+
 ### 3. 不要修改数据包
 
 App 会校验整个 ZIP 的固定字节长度和 SHA-256，并在解压后继续校验清单与每个文件。以下操作会导致校验失败：
@@ -119,7 +121,7 @@ iOS 存档与 PC 原版存档格式不同，不能直接复制互读。进行任
 ## 仓库结构
 
 - `ios-port/`：Unity iOS 项目与兼容运行时
-- `tools/Higurashi.DataPack/`：本地数据包生成工具
+- `tools/Higurashi.DataPack/`：[本地数据包生成、升级与验证工具](tools/Higurashi.DataPack/README.md)
 - `tools/Higurashi.Core.SmokeTests/`：核心行为测试
 - `tools/Higurashi.ScriptAudit/`：Buriko 编译脚本审计工具
 - `tools/Higurashi.RuntimeProbe/`：无界面运行探针

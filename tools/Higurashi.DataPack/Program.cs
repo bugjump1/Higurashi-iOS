@@ -9,14 +9,23 @@ internal static class Program
 {
     public static int Main(string[] args)
     {
-        if (args.Length != 2)
-        {
-            Console.Error.WriteLine("Usage: Higurashi.DataPack <game-directory> <output-zip>");
-            return 2;
-        }
-
         try
         {
+            if (args.Length == 5 && args[0] == "upgrade-ui")
+            {
+                MobileUiPack.Run(int.Parse(args[1]), args[2], args[3], args[4]);
+                return 0;
+            }
+            if (args.Length == 3 && args[0] == "verify")
+            {
+                MobileUiPack.Verify(args[2], HigurashiChapterProfiles.ForEpisode(int.Parse(args[1])));
+                return 0;
+            }
+            if (args.Length != 2 || args[0] == "verify" || args[0] == "upgrade-ui")
+            {
+                Console.Error.WriteLine("Usage: Higurashi.DataPack <game-directory> <output-zip> | upgrade-ui <episode> <source-zip> <overlay> <new-zip> | verify <episode> <zip>");
+                return 2;
+            }
             CreatePack(args[0], args[1]);
             return 0;
         }

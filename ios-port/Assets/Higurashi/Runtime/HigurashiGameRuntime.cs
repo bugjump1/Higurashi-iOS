@@ -621,6 +621,8 @@ namespace Higurashi.IOS.Runtime
             }
 
             HigurashiDiagnosticLog.Warning("Runtime", _runtimeStatus);
+            _creditsSeriesLogo = null;
+            _creditsChapterTitle = null;
             if (_host != null)
             {
                 _host.MovieFinished -= HandleMovieFinished;

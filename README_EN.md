@@ -66,6 +66,8 @@ Certificates, signing services, and third-party installation tools are outside t
 
 The native file picker may behave differently under different LiveContainer versions and settings. If a visible ZIP cannot be selected, enable LiveContainer's file-import compatibility option as documented by that project.
 
+On first launch, import the latest full ZIP for your episode. It includes localized TIPS titles and thumbnails. Episode 8 also includes fragment previews.
+
 ### 3. Do not modify the data package
 
 The app validates the ZIP's pinned byte length and SHA-256, then validates the manifest and every extracted file. Import will fail after any of the following:
@@ -119,7 +121,7 @@ Logs are stored under the app sandbox's `Documents/logs`. They cover runtime sta
 ## Repository Layout
 
 - `ios-port/`: Unity iOS project and compatibility runtime
-- `tools/Higurashi.DataPack/`: local data-package generator
+- `tools/Higurashi.DataPack/`: [local package generator, upgrade and verification tools](tools/Higurashi.DataPack/README.md)
 - `tools/Higurashi.Core.SmokeTests/`: core behavior tests
 - `tools/Higurashi.ScriptAudit/`: compiled Buriko script auditor
 - `tools/Higurashi.RuntimeProbe/`: headless runtime probe

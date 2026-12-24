@@ -1555,16 +1555,16 @@ internal static class Program
     private static void ChapterProfilesHaveWholeZipFingerprints()
     {
         var episode01 = HigurashiChapterProfiles.ForEpisode(1);
-        Equal(1919394073L, episode01.ExpectedDataPackSize);
-        Equal(64, episode01.ExpectedDataPackSha256.Length);
+        Equal(1919394073L, episode01.LegacyDataPackSize);
+        Equal(64, episode01.LegacyDataPackSha256.Length);
         Equal("82EA7368576B2EC1E313505E854C784B67D44FBD36472F70A54FD6BE480CEB4F",
-            episode01.ExpectedDataPackSha256);
+            episode01.LegacyDataPackSha256);
 
         var episode02 = HigurashiChapterProfiles.ForEpisode(2);
-        Equal(2269419044L, episode02.ExpectedDataPackSize);
-        Equal(64, episode02.ExpectedDataPackSha256.Length);
+        Equal(2269419044L, episode02.LegacyDataPackSize);
+        Equal(64, episode02.LegacyDataPackSha256.Length);
         Equal("0481E9D02ED7A993BFC0CC4BEA378DC35E16621BEEBC09578057533FE0DC1CF0",
-            episode02.ExpectedDataPackSha256);
+            episode02.LegacyDataPackSha256);
 
         var episode03 = HigurashiChapterProfiles.ForEpisode(3);
         Equal("HigurashiEp03", episode03.ProductName);
@@ -1572,9 +1572,9 @@ internal static class Program
         Equal("Higurashi-03-data.zip", episode03.DataPackFileName);
         Equal("higurashi-03", episode03.GameId);
         Equal("tatarigoroshi", episode03.ChapterSlug);
-        Equal(2079546842L, episode03.ExpectedDataPackSize);
+        Equal(2079546842L, episode03.LegacyDataPackSize);
         Equal("13F2957DC7D6F2A6A7A9DAE737E3C4029D30A20F4E34B200AE5499C79C3A5FEF",
-            episode03.ExpectedDataPackSha256);
+            episode03.LegacyDataPackSha256);
 
         var episode04 = HigurashiChapterProfiles.ForEpisode(4);
         Equal("HigurashiEp04", episode04.ProductName);
@@ -1582,9 +1582,9 @@ internal static class Program
         Equal("Higurashi-04-data.zip", episode04.DataPackFileName);
         Equal("higurashi-04", episode04.GameId);
         Equal("himatsubushi", episode04.ChapterSlug);
-        Equal(1416754682L, episode04.ExpectedDataPackSize);
+        Equal(1416754682L, episode04.LegacyDataPackSize);
         Equal("473DA280F2F4D98BE3B961FAD4D871D369CB71CF4DA51DCF395A2D542AC557ED",
-            episode04.ExpectedDataPackSha256);
+            episode04.LegacyDataPackSha256);
 
         var episode05 = HigurashiChapterProfiles.ForEpisode(5);
         Equal("HigurashiEp05", episode05.ProductName);
@@ -1592,9 +1592,9 @@ internal static class Program
         Equal("Higurashi-05-data.zip", episode05.DataPackFileName);
         Equal("higurashi-05", episode05.GameId);
         Equal("meakashi", episode05.ChapterSlug);
-        Equal(1961020275L, episode05.ExpectedDataPackSize);
+        Equal(1961020275L, episode05.LegacyDataPackSize);
         Equal("AFAAD2CCBF45C9BC6729C020DE6E86A58CB741EFD889280681181B243644A302",
-            episode05.ExpectedDataPackSha256);
+            episode05.LegacyDataPackSha256);
 
         var episode06 = HigurashiChapterProfiles.ForEpisode(6);
         Equal("HigurashiEp06", episode06.ProductName);
@@ -1602,9 +1602,9 @@ internal static class Program
         Equal("Higurashi-06-data.zip", episode06.DataPackFileName);
         Equal("higurashi-06", episode06.GameId);
         Equal("tsumihoroboshi", episode06.ChapterSlug);
-        Equal(2524592182L, episode06.ExpectedDataPackSize);
+        Equal(2524592182L, episode06.LegacyDataPackSize);
         Equal("460C397D1F7B4B7FC756E3273A238DD1AC9FF2D4F89BFD417341038CD7B47869",
-            episode06.ExpectedDataPackSha256);
+            episode06.LegacyDataPackSha256);
 
         var episode07 = HigurashiChapterProfiles.ForEpisode(7);
         Equal("HigurashiEp07", episode07.ProductName);
@@ -1612,9 +1612,9 @@ internal static class Program
         Equal("Higurashi-07-data.zip", episode07.DataPackFileName);
         Equal("higurashi-07", episode07.GameId);
         Equal("minagoroshi", episode07.ChapterSlug);
-        Equal(2565499174L, episode07.ExpectedDataPackSize);
+        Equal(2565499174L, episode07.LegacyDataPackSize);
         Equal("189A0538BE429C9C66CC5F3B74D20ED2E945A50C64F2C50CCF1600121D6C8318",
-            episode07.ExpectedDataPackSha256);
+            episode07.LegacyDataPackSha256);
 
         var episode08 = HigurashiChapterProfiles.ForEpisode(8);
         Equal("HigurashiEp08", episode08.ProductName);
@@ -1622,9 +1622,51 @@ internal static class Program
         Equal("Higurashi-08-data.zip", episode08.DataPackFileName);
         Equal("higurashi-08", episode08.GameId);
         Equal("matsuribayashi", episode08.ChapterSlug);
-        Equal(2866026480L, episode08.ExpectedDataPackSize);
+        Equal(2866026480L, episode08.LegacyDataPackSize);
         Equal("63641448EEC692688370171DDCF7A7263E3C0534B7933B75C5B565DEB4487A35",
+            episode08.LegacyDataPackSha256);
+        Equal(1921860004L, episode01.ExpectedDataPackSize);
+        Equal("A5F0E305941B0BB8546D300F524FF95403F1C095A898DE1DA5468A41A474E473",
+            episode01.ExpectedDataPackSha256);
+
+        Equal(2271915815L, episode02.ExpectedDataPackSize);
+        Equal("45DF760BA8EEB3D32195539D8107DA8D148B7CFAA8C48589D3DA8A93B16E9070",
+            episode02.ExpectedDataPackSha256);
+
+        Equal(2081451737L, episode03.ExpectedDataPackSize);
+        Equal("C06A1D1380C64B00D4E3DB8155098834051A45F302CFBE4D48EBA47A36EDECAB",
+            episode03.ExpectedDataPackSha256);
+
+        Equal(1418127972L, episode04.ExpectedDataPackSize);
+        Equal("27FD8DBDC08828F07314DE55680278348579B3A25C81720BE1E9624D5EC58EB5",
+            episode04.ExpectedDataPackSha256);
+
+        Equal(1963150668L, episode05.ExpectedDataPackSize);
+        Equal("4AFFA62E8542ACE6B916C5B20336B57F4EEB86845B11A1E3CA5BEC41704F8FDD",
+            episode05.ExpectedDataPackSha256);
+
+        Equal(2526063935L, episode06.ExpectedDataPackSize);
+        Equal("DAFABFF6FE292D4697EC40770F8BFDC42FCE9D40AD980B62DAD856000D0260BB",
+            episode06.ExpectedDataPackSha256);
+
+        Equal(2566978656L, episode07.ExpectedDataPackSize);
+        Equal("27F3388B4B7D06EF4C479ED4F1E93DC0EA3A3A260FF0FDDED238E749BC38FEDE",
+            episode07.ExpectedDataPackSha256);
+
+        Equal(2875046400L, episode08.ExpectedDataPackSize);
+        Equal("64679830DAA4ED56480164CE6205F42E4305C38B5B9DDB695AC36A3951F8AB42",
             episode08.ExpectedDataPackSha256);
+
+        for (var i = 1; i <= 8; i++)
+        {
+            var p = HigurashiChapterProfiles.ForEpisode(i);
+            Equal(true, p.MatchesDataPack(p.ExpectedDataPackSize, p.ExpectedDataPackSha256.ToLowerInvariant()));
+            Equal(true, p.MatchesDataPack(p.LegacyDataPackSize, p.LegacyDataPackSha256));
+            Equal(true, !p.MatchesDataPack(p.LegacyDataPackSize, p.ExpectedDataPackSha256));
+            Equal(true, !p.MatchesDataPack(p.ExpectedDataPackSize, p.LegacyDataPackSha256));
+            Equal(true, !p.MatchesDataPack(p.ExpectedDataPackSize, new string('0', 64)));
+            Equal(true, !p.AcceptsDataPackSize(0));
+        }
     }
 
     // PC 07th-Mod 对话正文内联 <size=N>/<color=#hex>/<i>/<b> 等富文本标签；

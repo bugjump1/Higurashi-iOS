@@ -577,6 +577,7 @@ namespace Higurashi.IOS.Runtime.Buriko
 
         private void OnDestroy()
         {
+            _assets?.ReleaseTextures();
             CancelActiveMovie();
         }
 
@@ -1857,18 +1858,50 @@ namespace Higurashi.IOS.Runtime.Buriko
             var episode = HigurashiActiveChapter.Profile.EpisodeNumber;
             var sprite = (episode == 1 ? "tips" : "tips_") + entry.Id.ToString("000") +
                          (selected ? "_hover" : "_normal");
-            var bundled = Resources.Load<Texture2D>(
-                "TipsPreviews/ep" + episode.ToString("00") + "/" + sprite);
-            if (bundled != null)
+            var preview = _assets.LoadMobileUi("tips/" + sprite);
+            if (preview == null && selected)
             {
-                return bundled;
+                preview = _assets.LoadMobileUi("tips/" + sprite.Replace("_hover", "_normal"));
             }
+            if (preview != null)
+            {
+                return preview;
+            }
+            // Legacy packs may still have CG/tips art. DrawTipEntry also handles null.
 
             var name = selected && !string.IsNullOrWhiteSpace(entry.SelectedPreviewName)
                 ? entry.SelectedPreviewName
                 : entry.PreviewName;
             var texture = LoadTexture(name, memory);
             return texture ?? LoadTexture(entry.PreviewName, memory);
+        }
+
+        internal Texture2D GetFragmentPreview(int id, bool selected)
+        {
+            var prefix = "fragments/k_" + id;
+            var remake = _settings != null && _settings.spriteStyleIndex == VisualStylePolicy.RemakePreset;
+            if (selected)
+            {
+                var hover = remake ? _assets.LoadMobileUi(prefix + "na_hover") : null;
+                if (hover == null) hover = _assets.LoadMobileUi(prefix + "_hover");
+                if (hover != null) return hover;
+            }
+            var normal = remake ? _assets.LoadMobileUi(prefix + "na_normal") : null;
+            return normal != null ? normal : _assets.LoadMobileUi(prefix + "_normal");
+        }
+
+        internal Texture2D GetFragmentOverlay(HigurashiFragmentViewState state)
+        {
+            switch (state)
+            {
+                case HigurashiFragmentViewState.Viewed:
+                    return _assets.LoadMobileUi("fragments/fragment_complete");
+                case HigurashiFragmentViewState.Broken:
+                    return _assets.LoadMobileUi("fragments/fragment_fail");
+                case HigurashiFragmentViewState.BrokenButFixable:
+                    return _assets.LoadMobileUi("fragments/fragment_recoverable");
+                default: return null;
+            }
         }
 
         public bool SelectTip(int id, BurikoMemory memory)
@@ -6055,7 +6088,7 @@ namespace Higurashi.IOS.Runtime.Buriko
                 {
                     return Empty;
                 }
-                HigurashiTipsLocalization.Apply(
+                HigurashiTipsLocalization.Apply(installedGameDataRoot,
                     HigurashiActiveChapter.Profile.EpisodeNumber, document.Items);
                 return new HigurashiTipsCatalog(document.Items);
             }
@@ -6198,46 +6231,38 @@ namespace Higurashi.IOS.Runtime.Buriko
 
     internal static class HigurashiTipsLocalization
     {
-        private static HigurashiTipsLocalizationEntry[] _items;
-
-        public static void Apply(int episode, HigurashiTipDefinition[] entries)
+        public static void Apply(string root, int episode, HigurashiTipDefinition[] entries)
         {
-            EnsureLoaded();
-            if (_items == null)
+            // Per-install metadata: a subsequent import must not reuse an old manifest's titles.
+            var path = Path.Combine(root, "StreamingAssets", "MobileUI", "tips", "titles.json");
+            if (!File.Exists(path)) return;
+            HigurashiTipsLocalizationEntry[] items;
+            try
             {
+                var doc = JsonUtility.FromJson<HigurashiTipsLocalizationDocument>(File.ReadAllText(path));
+                items = doc?.Items;
+                if (items == null) return;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("Optional TIPS titles unavailable: " + ex.Message);
                 return;
             }
             for (var i = 0; i < entries.Length; i++)
             {
-                for (var j = 0; j < _items.Length; j++)
+                for (var j = 0; j < items.Length; j++)
                 {
-                    if (_items[j].Episode == episode && _items[j].Id == entries[i].Id &&
-                        !string.IsNullOrWhiteSpace(_items[j].Title))
+                    if (entries[i] != null && items[j] != null &&
+                        items[j].Episode == episode && items[j].Id == entries[i].Id &&
+                        !string.IsNullOrWhiteSpace(items[j].Title))
                     {
-                        entries[i].Title = _items[j].Title;
+                        entries[i].Title = items[j].Title;
                         break;
                     }
                 }
             }
         }
 
-        private static void EnsureLoaded()
-        {
-            if (_items != null)
-            {
-                return;
-            }
-            var asset = Resources.Load<TextAsset>("TipsPreviews/titles");
-            if (asset == null)
-            {
-                _items = Array.Empty<HigurashiTipsLocalizationEntry>();
-                return;
-            }
-            var document = JsonUtility.FromJson<HigurashiTipsLocalizationDocument>(asset.text);
-            _items = document == null || document.Items == null
-                ? Array.Empty<HigurashiTipsLocalizationEntry>()
-                : document.Items;
-        }
     }
 
     internal sealed class UnityAssetLoader
@@ -6245,6 +6270,31 @@ namespace Higurashi.IOS.Runtime.Buriko
         private readonly AssetCascadeResolver _resolver;
         private readonly Dictionary<string, Texture2D> _textures =
             new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly string[] MobileFolders = { "MobileUI" };
+        private readonly Dictionary<string, Texture2D> _mobileUi =
+            new Dictionary<string, Texture2D>(StringComparer.Ordinal);
+
+        // Cache missing assets too: legacy installations must not stat every file per IMGUI pass.
+        public Texture2D LoadMobileUi(string name)
+        {
+            if (!_mobileUi.TryGetValue(name, out var texture))
+            {
+                texture = LoadTexture(name, MobileFolders, false, false);
+                _mobileUi.Add(name, texture);
+            }
+            return texture;
+        }
+
+        public void ReleaseTextures()
+        {
+            foreach (var texture in _textures.Values)
+            {
+                if (texture != null) UnityEngine.Object.Destroy(texture);
+            }
+            _textures.Clear();
+            _mobileUi.Clear();
+        }
 
         public UnityAssetLoader(string installedGameDataRoot)
         {

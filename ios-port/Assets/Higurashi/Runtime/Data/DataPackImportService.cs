@@ -304,7 +304,6 @@ namespace Higurashi.IOS.Runtime.Data
                 try
                 {
                     Directory.Move(stagingPath, installPath);
-                    DeleteDirectoryIfPresent(backupPath);
                 }
                 catch
                 {
@@ -316,6 +315,8 @@ namespace Higurashi.IOS.Runtime.Data
                     throw;
                 }
 
+                // A locked backup must not turn a committed swap into a reported failure.
+                TryDeleteDirectoryIfPresent(backupPath);
                 SetFinished("数据包导入成功，正在启动游戏…", 1f, true);
             }
             catch (Exception exception)
@@ -335,7 +336,7 @@ namespace Higurashi.IOS.Runtime.Data
         private void ValidateArchiveFingerprint(string packPath, HigurashiChapterProfile profile)
         {
             var fileInfo = new FileInfo(packPath);
-            if (fileInfo.Length != profile.ExpectedDataPackSize)
+            if (!profile.AcceptsDataPackSize(fileInfo.Length))
             {
                 throw new InvalidDataException(
                     "ZIP 文件大小不正确；请选择 " + profile.DataPackFileName + "。");
@@ -343,10 +344,7 @@ namespace Higurashi.IOS.Runtime.Data
 
             SetProgress(0.02f, "正在计算整个 ZIP 的 SHA-256…");
             var actualHash = ComputeSha256(packPath);
-            if (!string.Equals(
-                    actualHash,
-                    profile.ExpectedDataPackSha256,
-                    StringComparison.OrdinalIgnoreCase))
+            if (!profile.MatchesDataPack(fileInfo.Length, actualHash))
             {
                 throw new InvalidDataException(
                     "ZIP 的 SHA-256 不匹配，文件可能选错或已损坏。");
@@ -506,7 +504,7 @@ namespace Higurashi.IOS.Runtime.Data
             }
             catch (Exception exception)
             {
-                Debug.LogWarning("Unable to remove temporary staging directory: " + exception.Message);
+                Debug.LogWarning("Unable to remove temporary data directory: " + exception.Message);
             }
         }
 

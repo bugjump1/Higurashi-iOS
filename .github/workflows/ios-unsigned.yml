@@ -71,6 +71,14 @@ jobs:
         with:
           dotnet-version: 9.0.x
 
+      - name: Keep chapter previews outside the player
+        shell: bash
+        run: |
+          if git ls-files -- ios-port/Assets | grep -Ei '/(TipsPreviews|FragmentPreviews|MobileUI)/|/(k_[0-9]+(na)?|tips_?[0-9]+(na)?)_(normal|hover)\.png$|/fragment_(fail|complete|recoverable)\.png$'; then
+            echo "Chapter previews belong in the external data pack."
+            exit 1
+          fi
+
       - name: Test touch and traversal core
         run: dotnet run --project tools/Higurashi.Core.SmokeTests/Higurashi.Core.SmokeTests.csproj
 
