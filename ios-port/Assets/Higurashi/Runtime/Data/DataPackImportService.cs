@@ -27,6 +27,18 @@ namespace Higurashi.IOS.Runtime.Data
         private int _currentFileIndex;
         private int _totalFiles;
 
+        // The worker can finish between GUI reads. Take a consistent snapshot under
+        // the same lock used by SetProgress and SetFinished.
+        internal (string Status, float Progress, bool Running, bool Succeeded,
+            string File, int Index, int Total) ReadDisplayState()
+        {
+            lock (_stateLock)
+            {
+                return (_status, _progress, _isRunning, _lastImportSucceeded,
+                    _currentFile, _currentFileIndex, _totalFiles);
+            }
+        }
+
         public string Status
         {
             get

@@ -235,8 +235,7 @@ namespace Higurashi.IOS.Runtime
             TryPersistChapterJumpUnlockProgress(chapter);
             // Chapter completion is a checkpoint even with optional auto-save off.
             if (_tipsChapterAutoSaveTracker.TryRecordAutoSave(chapter, SaveChapterCompletionProgress))
-                ShowToast(SaveFlowPolicy.SaveResultToast(
-                    _lastChapterCompletionSaveResult, "已自动保存本章节进度"));
+                ShowSaveToast(_lastChapterCompletionSaveResult, "已自动保存本章节进度");
 
             var stage = ContentPage("章节结束", chapter > 0 ? ChapterLabel(chapter) :
                 HigurashiActiveChapter.Profile.ChineseChapterTitle);

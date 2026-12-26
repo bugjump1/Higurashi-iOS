@@ -318,14 +318,14 @@ namespace Higurashi.IOS.Runtime
                             "Deleted slot=" + slot + " kind=" + SaveKind(slot));
                         ShowToast(slot == LatestSaveSlot
                             ? "已删除最新保存"
-                            : "已删除文件 " + (slot - 1).ToString("00", CultureInfo.InvariantCulture));
+                            : "已删除文件 " + (slot - 1).ToString("00", CultureInfo.InvariantCulture), ToastKind.Success);
                     }
                     catch (Exception exception)
                     {
                         Debug.LogWarning("Unable to delete save: " + exception.Message);
                         HigurashiDiagnosticLog.Warning("Save",
                             "Delete failed slot=" + slot + " " + exception.Message);
-                        ShowToast("删除失败");
+                        ShowToast("删除失败", ToastKind.Error);
                     }
                     _deleteConfirmSlot = -1;
                 }

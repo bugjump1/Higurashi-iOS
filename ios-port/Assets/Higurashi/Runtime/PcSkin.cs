@@ -40,8 +40,17 @@ namespace Higurashi.IOS.Runtime
         internal readonly Texture2D ContentShade, DecisionPanel, Choice, ChoiceHover;
         internal readonly Texture2D Ribbon, RibbonHover, Chapter;
 
+        internal readonly Texture2D ImportFill, ScrollThumb;
+
         public PcSkin()
         {
+            ImportFill = Gradient(Rgb(0x84080e), Rgb(0xc7161a), Rgb(0xff7666), .70f);
+            ScrollThumb = Paint(32, 96, (x, y) =>
+            {
+                if (x < 10 || x > 21) return Color.clear;
+                if (x == 10 || x == 21 || y == 0 || y == 95) return Rgb(0xffc9bb);
+                return Color.Lerp(Rgb(0xffaea6), Rgb(0xb33539), y / 95f);
+            });
             ContentShade = Paint(1, 128, (x, y) => Color.Lerp(Rgb(0x050206, .63f),
                 Rgb(0x050307, .92f), Mathf.InverseLerp(56f, 127f, y)));
             DecisionPanel = Gradient(Rgb(0x250808), Rgb(0x0e0606), Rgb(0x080606), .55f);

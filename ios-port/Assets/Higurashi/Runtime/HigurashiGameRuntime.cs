@@ -166,7 +166,6 @@ namespace Higurashi.IOS.Runtime
         private int _lastPersistedRedBox = int.MinValue;
         private int _lastPersistedBlueBox = int.MinValue;
         private bool _fragment51ContinuationNoticeVisible;
-        private Vector2 _historyScroll;
         private bool _historyAutoScrollPending;
         private GUIStyle _dialogueStyle;
         private GUIStyle _speakerStyle;
@@ -421,7 +420,7 @@ namespace Higurashi.IOS.Runtime
                 _autoPlayback.StopFastTraversal(_fastTraversal);
                 SyncTouchInputTraversalState();
             }
-            UpdateHistoryTouchScroll();
+            UpdatePanelTouchScroll();
             _fastTraversal.Tick(Time.unscaledDeltaTime, this);
             UpdateEndrollMode();
             StopFastTraversalIfBoundaryBlocked();
@@ -595,7 +594,10 @@ namespace Higurashi.IOS.Runtime
             _cachedPersistedGlobalTipsProgress = -1;
             _lastPersistedRedBox = int.MinValue;
             _lastPersistedBlueBox = int.MinValue;
-            _historyScroll = Vector2.zero;
+            _historyScroll.Reset();
+            _errorScroll.Reset();
+            _historyRows.Clear();
+            _lastDiagnostic = null;
             _historyAutoScrollPending = false;
             _chapterJumpSections.Clear();
             _messageTop = 0f;
@@ -885,20 +887,6 @@ namespace Higurashi.IOS.Runtime
             _runtime.ResumeInput();
             _suppressInputUntilFrame = Time.frameCount + 2;
             return DriveRuntime(false);
-        }
-
-        private void UpdateHistoryTouchScroll()
-        {
-            if (_host == null || !_host.HistoryVisible || UnityEngine.Input.touchCount != 1)
-            {
-                return;
-            }
-
-            var touch = UnityEngine.Input.GetTouch(0);
-            if (touch.phase == UnityEngine.TouchPhase.Moved)
-            {
-                _historyScroll.y = Mathf.Max(0f, _historyScroll.y + touch.deltaPosition.y);
-            }
         }
 
         public bool StepForward()
@@ -1699,7 +1687,7 @@ namespace Higurashi.IOS.Runtime
                 RefreshUnlockProgressFromSaves();
                 _dialoguesSinceAutoSave = 0;
                 _lastAutoSaveAt = Time.unscaledTime;
-                ShowToast(SaveFlowPolicy.SaveResultToast(choiceSave, "已在剧情选项前自动保存"));
+                ShowSaveToast(choiceSave, "已在剧情选项前自动保存");
                 HigurashiDiagnosticLog.Info("Save",
                     "Saved story choice checkpoint result=" + choiceSave + " " + RuntimeLocation());
             }
@@ -1708,7 +1696,7 @@ namespace Higurashi.IOS.Runtime
                 Debug.LogWarning("Unable to auto-save story choice: " + exception);
                 HigurashiDiagnosticLog.Warning("Save",
                     "Story choice save failed " + exception.Message + " " + RuntimeLocation());
-                ShowToast("选项前自动保存失败");
+                ShowToast("选项前自动保存失败", ToastKind.Error);
             }
         }
 
@@ -1775,7 +1763,7 @@ namespace Higurashi.IOS.Runtime
             if (_storyChoiceCheckpoint == null)
             {
                 _badEndingState.OnMissingCheckpointReturnDismissed();
-                ShowToast("选项前状态不可用，请读取自动存档");
+                ShowToast("选项前状态不可用，请读取自动存档", ToastKind.Error);
                 return;
             }
 
@@ -2374,7 +2362,7 @@ namespace Higurashi.IOS.Runtime
             SyncGlobalTipsProgressWithMemory(savedGameClear: true);
             if (showToast)
             {
-                ShowToast("已解锁追加内容：" + BonusContentName);
+                ShowToast("已解锁追加内容：" + BonusContentName, ToastKind.Success);
             }
             HigurashiDiagnosticLog.Info("Bonus",
                 "Unlocked " + BonusContentName + " episode=" +
@@ -2468,7 +2456,7 @@ namespace Higurashi.IOS.Runtime
                 UnlockTipsMenu();
                 if (!UnlockBonusContent(true))
                 {
-                    ShowToast("隐藏解锁：本篇追加内容已全部解锁");
+                    ShowToast("隐藏解锁：本篇追加内容已全部解锁", ToastKind.Success);
                 }
                 return;
             }
@@ -2488,7 +2476,7 @@ namespace Higurashi.IOS.Runtime
             TryPersistChapterJumpUnlockProgress(jumpChapter);
             ShowToast(hasChapterTips
                 ? "隐藏解锁：第" + jumpChapter + "章跳跃／第" + tipsChapter + "章 TIPS"
-                : "隐藏解锁：第" + jumpChapter + "章跳跃（本章无 TIPS）");
+                : "隐藏解锁：第" + jumpChapter + "章跳跃（本章无 TIPS）", ToastKind.Success);
         }
 
         /// <summary>
@@ -2566,7 +2554,7 @@ namespace Higurashi.IOS.Runtime
                 }
                 CloseAllModals();
                 _extrasVisible = true;
-                ShowToast(BonusContentName + "启动失败");
+                ShowToast(BonusContentName + "启动失败", ToastKind.Error);
                 HigurashiDiagnosticLog.Error("Bonus",
                     "Unable to start " + BonusContentScript, exception);
             }
@@ -2672,7 +2660,7 @@ namespace Higurashi.IOS.Runtime
             var result = SaveGame(FindOldestOrEmptySlot(201, 203), showToast: false);
             if (result == SaveAttemptResult.SavedMirrorFailed)
             {
-                ShowToast(SaveFlowPolicy.SaveResultToast(result, "碎片进度已自动保存"));
+                ShowSaveToast(result, "碎片进度已自动保存");
             }
             return SaveFlowPolicy.IsPrimaryPersisted(result);
         }
@@ -3031,7 +3019,7 @@ namespace Higurashi.IOS.Runtime
                     RuntimeLocation());
                 if (showToast)
                 {
-                    ShowToast(SaveFlowPolicy.SaveResultToast(SaveAttemptResult.Rejected, null));
+                    ShowSaveToast(SaveAttemptResult.Rejected, null);
                 }
                 return SaveAttemptResult.Rejected;
             }
@@ -3042,7 +3030,7 @@ namespace Higurashi.IOS.Runtime
                     slot, null, SaveKind(slot), "latest-mirror", updateLatest);
                 if (showToast)
                 {
-                    ShowToast(SaveFlowPolicy.SaveResultToast(result, SaveCompletedMessage(slot)));
+                    ShowSaveToast(result, SaveCompletedMessage(slot));
                 }
                 RefreshUnlockProgressFromSaves();
                 HigurashiDiagnosticLog.Info("Save",
@@ -3057,7 +3045,7 @@ namespace Higurashi.IOS.Runtime
                     "Save failed slot=" + slot + " " + exception.Message);
                 if (showToast)
                 {
-                    ShowToast(SaveFlowPolicy.SaveResultToast(SaveAttemptResult.Failed, null));
+                    ShowSaveToast(SaveAttemptResult.Failed, null);
                 }
                 return SaveAttemptResult.Failed;
             }
@@ -3236,7 +3224,7 @@ namespace Higurashi.IOS.Runtime
                 HigurashiDiagnosticLog.Warning("Load", "Requested empty slot=" + slot);
                 if (showFailureToast)
                 {
-                    ShowToast("该槽位没有存档");
+                    ShowToast("该槽位没有存档", ToastKind.Error);
                 }
                 return false;
             }
@@ -3290,7 +3278,7 @@ namespace Higurashi.IOS.Runtime
                         RestoreLoadRollbackState(rollback);
                         if (showFailureToast)
                         {
-                            ShowToast("该存档不是可恢复的剧情状态，且没有其他有效存档");
+                            ShowToast("该存档不是可恢复的剧情状态，且没有其他有效存档", ToastKind.Error);
                         }
                         HigurashiDiagnosticLog.Warning("Load",
                             "Rejected non-story save slot=" + slot);
@@ -3370,7 +3358,7 @@ namespace Higurashi.IOS.Runtime
                     ? (slot == LatestSaveSlot
                         ? "最新保存异常，已恢复最近有效剧情存档"
                         : "该存档异常，已恢复最近有效剧情存档")
-                    : (successToastOverride ?? LoadCompletedMessage(slot)));
+                    : (successToastOverride ?? LoadCompletedMessage(slot)), ToastKind.Success);
                 HigurashiDiagnosticLog.Info("Load",
                     "Loaded slot=" + slot + " recoveredSlot=" +
                     (recoveredInfo == null ? -1 : recoveredInfo.Slot) +
@@ -3394,7 +3382,7 @@ namespace Higurashi.IOS.Runtime
                     "Load failed slot=" + slot + " " + exception.Message);
                 if (showFailureToast)
                 {
-                    ShowToast(LoadFailedToastMessage(exception));
+                    ShowToast(LoadFailedToastMessage(exception), ToastKind.Error);
                 }
                 return false;
             }
@@ -4198,7 +4186,7 @@ namespace Higurashi.IOS.Runtime
             var plan = QuickLoadCandidatePolicy.BuildPlan(states);
             if (!plan.HasAnyPrimarySave)
             {
-                ShowToast(QuickLoadCandidatePolicy.NoUsableSaveToast(false));
+                ShowToast(QuickLoadCandidatePolicy.NoUsableSaveToast(false), ToastKind.Error);
                 return;
             }
 
@@ -4228,7 +4216,7 @@ namespace Higurashi.IOS.Runtime
 
             // Every candidate failed; each attempt rolled back, so the running
             // story, timeline, global progress, and all save files stay intact.
-            ShowToast(QuickLoadCandidatePolicy.NoUsableSaveToast(true));
+            ShowToast(QuickLoadCandidatePolicy.NoUsableSaveToast(true), ToastKind.Error);
         }
 
         private static bool IsReadableSaveInfo(SaveSlotInfo info)
@@ -4275,7 +4263,7 @@ namespace Higurashi.IOS.Runtime
         {
             if (_titleCheckpoint == null)
             {
-                ShowToast("主菜单状态尚未准备完成");
+                ShowToast("主菜单状态尚未准备完成", ToastKind.Error);
                 return;
             }
             var mirrorWarningToast = (string)null;
@@ -4304,7 +4292,7 @@ namespace Higurashi.IOS.Runtime
                     ReturnToTitleAction.StayAndOfferRetryOrDiscard)
                 {
                     _returnTitleSaveFailed = true;
-                    ShowToast(ReturnToTitleSavePolicy.SaveFailedToast());
+                    ShowToast(ReturnToTitleSavePolicy.SaveFailedToast(), ToastKind.Error);
                     return;
                 }
                 if (outcome == ReturnToTitleSaveOutcome.SavedMirrorFailed)
@@ -4331,7 +4319,7 @@ namespace Higurashi.IOS.Runtime
             _suppressInputUntilFrame = Time.frameCount + 2;
             if (!string.IsNullOrEmpty(mirrorWarningToast))
             {
-                ShowToast(mirrorWarningToast);
+                ShowToast(mirrorWarningToast, ToastKind.Error);
             }
         }
 
@@ -4391,17 +4379,17 @@ namespace Higurashi.IOS.Runtime
                     BuildDiagnosticReport());
                 if (IOSDiagnosticLogExporter.Share(path))
                 {
-                    ShowToast("系统日志已生成，请选择保存或分享");
+                    ShowToast("系统日志已生成，请选择保存或分享", ToastKind.Success);
                 }
                 else
                 {
-                    ShowToast("系统日志已保存到 Documents/logs");
+                    ShowToast("系统日志已保存到 Documents/logs", ToastKind.Success);
                 }
             }
             catch (Exception exception)
             {
                 HigurashiDiagnosticLog.Warning("Export", exception.Message);
-                ShowToast("系统日志导出失败");
+                ShowToast("系统日志导出失败", ToastKind.Error);
             }
         }
 
