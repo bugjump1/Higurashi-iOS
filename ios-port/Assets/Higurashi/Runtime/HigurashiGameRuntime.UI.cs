@@ -1760,92 +1760,6 @@ namespace Higurashi.IOS.Runtime
             GUI.DrawTextureWithTexCoords(destination, texture, source, true);
         }
 
-        private void DrawTitleScreen()
-        {
-            var safe = GetGuiSafeArea();
-            if (_chapterJumpVisible)
-            {
-                DrawChapterJumpScreen(safe);
-                return;
-            }
-            if (_extrasVisible)
-            {
-                DrawExtrasScreen(safe);
-                return;
-            }
-            if (_settingsVisible)
-            {
-                DrawSettings(safe);
-                return;
-            }
-            if (_saveLoadVisible)
-            {
-                DrawSaveLoadScreen();
-                return;
-            }
-            if (_helpVisible)
-            {
-                DrawHelpScreen();
-                return;
-            }
-
-            var scale = UiScale;
-            var width = Mathf.Clamp(safe.width * 0.25f, 300f * scale, 430f * scale);
-            var x = safe.center.x - width * 0.5f;
-            var buttonHeight = 54f * scale;
-            var gap = 10f * scale;
-            var buttonCount = IsTipsMenuUnlocked ? 5 : 4;
-            var groupHeight = buttonCount * buttonHeight + (buttonCount - 1) * gap;
-            var copyrightY = safe.yMax - 43f * scale;
-            var portY = copyrightY - 66f * scale;
-            var y = Mathf.Min(safe.y + safe.height * 0.52f, portY - groupHeight - 10f * scale);
-            var titleReady = _host.IsTitleInputReady;
-            if (PcButton(new Rect(x, y, width, buttonHeight), "开始游戏") && titleReady)
-            {
-                StartGame();
-            }
-            y += buttonHeight + gap;
-            if (PcButton(new Rect(x, y, width, buttonHeight), "继续游戏") && titleReady)
-            {
-                _saveLoadVisible = true;
-                SuppressInput();
-            }
-            y += buttonHeight + gap;
-            if (PcButton(new Rect(x, y, width, buttonHeight), "系统设置") && titleReady)
-            {
-                _settingsVisible = true;
-                SuppressInput();
-            }
-            y += buttonHeight + gap;
-            if (IsTipsMenuUnlocked &&
-                PcButton(new Rect(x, y, width, buttonHeight), "追加内容") && titleReady)
-            {
-                RefreshUnlockProgressFromSaves();
-                _extrasVisible = true;
-                SuppressInput();
-            }
-            if (IsTipsMenuUnlocked)
-            {
-                y += buttonHeight + gap;
-            }
-            if (PcButton(new Rect(x, y, width, buttonHeight), "操作说明") && titleReady)
-            {
-                _helpVisible = true;
-                SuppressInput();
-            }
-            DrawOutlinedLabel(new Rect(safe.x, portY, safe.width, 34f * scale),
-                "iOS版移植", _portTitleStyle);
-            DrawOutlinedLabel(new Rect(safe.x, portY + 31f * scale, safe.width, 27f * scale),
-                "贴吧@bugjump bilibili@Hyperion233", _portSubtitleStyle);
-            if (GUI.Button(new Rect(safe.x, portY - 4f * scale,
-                    safe.width, 66f * scale), GUIContent.none, GUIStyle.none))
-            {
-                RegisterPortCreditTap();
-            }
-            GUI.Label(new Rect(safe.x, safe.yMax - 43f * scale, safe.width, 30f * scale),
-                "(C) 龙骑士07 / 07th Expansion", _panelTitleStyle);
-        }
-
         private void RegisterPortCreditTap()
         {
             if (Time.unscaledTime > _portCreditTapDeadline)
@@ -1959,125 +1873,6 @@ namespace Higurashi.IOS.Runtime
         private bool HudButton(Rect rect, string text, bool suppressForFastStop)
         {
             return PcButton(rect, text, true) && !suppressForFastStop;
-        }
-
-        private bool MenuButton(Rect rect, PcSkin.Icon icon, string label)
-        {
-            // Reserve the same leading column even when the return prompt expands to nine glyphs.
-            var size = Mathf.Min(rect.height * .58f, rect.width * .11f);
-            var gap = size * .38f;
-            var font = Mathf.Min(_pcButtonStyle.fontSize,
-                Mathf.Max(1, (int)((rect.width - size - gap - 28f) / 9f)));
-            var centered = (rect.width - size - gap - 6f * font) * .5f;
-            var left = Mathf.Max(0f, Mathf.Min(centered, rect.width - size - gap - 9f * font - 10f));
-            _menuButtonStyle.fontSize = font;
-            _menuButtonStyle.padding.left = Mathf.RoundToInt(left + size + gap);
-            var clicked = GUI.Button(rect, label, _menuButtonStyle);
-            GUI.DrawTexture(new Rect(rect.x + left, rect.center.y - size * .5f, size, size),
-                _skin.GetIcon(icon));
-            return clicked;
-        }
-
-        private void DrawSystemMenu()
-        {
-            var safe = GetGuiSafeArea();
-            DrawModalShade(safe);
-            var scale = UiScale;
-            var panel = new Rect(safe.x + safe.width * 0.12f, safe.y + safe.height * 0.08f,
-                safe.width * 0.76f, safe.height * 0.84f);
-            FillRect(panel, new Color(0.005f, 0.005f, 0.008f, 0.70f));
-            var redField = new Rect(panel.x + panel.width * 0.55f, panel.y,
-                panel.width * 0.45f, panel.height);
-            FillRect(redField, new Color(0.55f, 0.005f, 0.005f, 0.27f));
-            FillRect(new Rect(redField.x, redField.y, Mathf.Max(2f, 3f * scale), redField.height),
-                new Color(0.92f, 0.02f, 0.01f, 0.44f));
-            DrawSectionHeader(panel, "系统菜单");
-
-            var width = Mathf.Min(panel.width * 0.44f, 470f * scale);
-            var x = panel.xMax - width - 28f * scale;
-            var y = panel.y + 78f * scale;
-            var h = 58f * scale;
-            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Save, "保存与载入"))
-            {
-                _systemMenuVisible = false;
-                _returnTitleConfirm = false;
-                _returnTitleSaveFailed = false;
-                _saveLoadVisible = true;
-                SuppressInput();
-            }
-            y += h + 12f * scale;
-            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Settings, "系统设置"))
-            {
-                _systemMenuVisible = false;
-                _returnTitleConfirm = false;
-                _returnTitleSaveFailed = false;
-                _settingsVisible = true;
-                SuppressInput();
-            }
-            y += h + 12f * scale;
-            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Hide, "隐藏文本框"))
-            {
-                _host.ToggleWindow();
-                CloseAllModals();
-                SuppressInput();
-            }
-            y += h + 12f * scale;
-            if (_returnTitleSaveFailed)
-            {
-                // Auto-save failed before leaving: stay in the story and let
-                // the player explicitly choose to retry saving or discard.
-                var splitGap = 10f * scale;
-                var halfWidth = (width - splitGap) * 0.5f;
-                if (FittedPcButton(new Rect(x, y, halfWidth, h), "重试保存并返回", 11))
-                {
-                    _returnTitleConfirm = false;
-                    ReturnToTitle(autoSave: true, discardUnsavedProgress: false);
-                    SuppressInput();
-                }
-                if (FittedPcButton(new Rect(x + halfWidth + splitGap, y, halfWidth, h), "放弃进度返回", 11))
-                {
-                    _returnTitleConfirm = false;
-                    ReturnToTitle(autoSave: false, discardUnsavedProgress: true);
-                    SuppressInput();
-                }
-            }
-            else if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Home,
-                    _returnTitleConfirm ? "再次点击返回主菜单" : "返回到主菜单"))
-            {
-                if (_returnTitleConfirm)
-                {
-                    _returnTitleConfirm = false;
-                    ReturnToTitle();
-                }
-                else
-                {
-                    _returnTitleConfirm = true;
-                    ShowToast(ReturnToTitleSavePolicy.ConfirmPrompt(
-                        ReturnToTitleSavePolicy.Decide(
-                            _settings != null && _settings.autoSave, CanSaveGame())));
-                }
-                SuppressInput();
-            }
-            y += h + 12f * scale;
-            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Help, "操作说明"))
-            {
-                _systemMenuVisible = false;
-                _returnTitleConfirm = false;
-                _returnTitleSaveFailed = false;
-                _helpVisible = true;
-                SuppressInput();
-            }
-            y += h + 12f * scale;
-            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Close, "关闭菜单"))
-            {
-                CloseAllModals();
-                SuppressInput();
-            }
-
-            GUI.Label(new Rect(panel.x + 34f * scale, panel.y + 115f * scale,
-                    panel.width * 0.43f, panel.height * 0.55f),
-                "触控快捷操作\n\n单指轻触／右→左　推进剧情\n单指左→右　回到上一文本框\n上划　查看记录\n下划　隐藏／显示文本框\n三指左→右　快速回退\n三指右→左　快速前进\n快进中任意触摸　停止",
-                _menuBodyStyle);
         }
 
         private void DrawSaveLoadScreen()
@@ -2391,35 +2186,6 @@ namespace Higurashi.IOS.Runtime
             value = Mathf.RoundToInt(GUI.HorizontalSlider(sliderRect,
                 value, minimum, maximum, _sliderStyle, _sliderThumbStyle));
             y += 38f * scale;
-        }
-
-        private void DrawHelpScreen()
-        {
-            var safe = GetGuiSafeArea();
-            DrawModalShade(safe);
-            var scale = UiScale;
-            var panel = new Rect(safe.x + safe.width * 0.14f, safe.y + safe.height * 0.09f,
-                safe.width * 0.72f, safe.height * 0.82f);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "操作说明");
-            var text =
-                "单指轻触／右→左　推进剧情\n" +
-                "单指左→右　回到上一完整文本框，并恢复画面与声音\n" +
-                "单指上划　打开剧情记录\n" +
-                "单指下划　隐藏或显示文本框\n" +
-                "三指左→右　逐句快速回退\n" +
-                "三指右→左　逐句快速前进\n" +
-                "快速前进／回退中任意触摸　立即停止";
-            GUI.Label(new Rect(panel.x + 42f * scale, panel.y + 84f * scale,
-                panel.width - 84f * scale, panel.height - 155f * scale), text, _menuBodyStyle);
-            if (PcButton(new Rect(panel.center.x - 160f * scale, panel.yMax - 58f * scale,
-                    320f * scale, 43f * scale), "我知道了", true))
-            {
-                PlayerPrefs.SetInt(HelpSeenKey, 1);
-                PlayerPrefs.Save();
-                _helpVisible = false;
-                SuppressInput();
-            }
         }
 
         private void DrawChoices()
@@ -3463,6 +3229,7 @@ namespace Higurashi.IOS.Runtime
                 fixedWidth = 28f * UiScale,
                 fixedHeight = 28f * UiScale
             };
+            CreateMenuStyles();
             _styledForHeight = safeHeight;
         }
 

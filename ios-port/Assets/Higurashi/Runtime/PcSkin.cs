@@ -14,10 +14,16 @@ namespace Higurashi.IOS.Runtime
         internal readonly Texture2D White, Transparent, Button, Hover, Pressed;
         internal readonly Texture2D Panel, Header, FragmentHeader, Slot, EmptySlot, Track, Fill, Thumb;
 
+        internal readonly Texture2D TitleHighlight, GuideLine, GuideDiamond;
+
         public PcSkin()
         {
             White = Paint(1, 1, (x, y) => Color.white);
             Transparent = Paint(1, 1, (x, y) => Color.clear);
+            TitleHighlight = Gradient(Rgb(0xed0000, 0), Rgb(0xed0000), Rgb(0xed0000), .7f);
+            GuideLine = Gradient(Rgb(0xad7171, 0), Rgb(0xad7171, .37f), Rgb(0xad7171, 0), .5f);
+            GuideDiamond = Paint(16, 16, (x, y) =>
+                Rgb(0xd74a42, Mathf.Clamp01(8.5f - Mathf.Abs(x - 7.5f) - Mathf.Abs(y - 7.5f))));
             Button = ButtonFace(Rgb(0x200709));
             Hover = ButtonFace(Rgb(0xee0000));
             Pressed = Rounded(128, 48, 14, 2, Rgb(0xeeeeee), t => Rgb(0xed3535));
