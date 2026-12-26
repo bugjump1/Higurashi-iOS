@@ -37,8 +37,19 @@ namespace Higurashi.IOS.Runtime
             });
         }
 
+        internal readonly Texture2D ContentShade, DecisionPanel, Choice, ChoiceHover;
+        internal readonly Texture2D Ribbon, RibbonHover, Chapter;
+
         public PcSkin()
         {
+            ContentShade = Paint(1, 128, (x, y) => Color.Lerp(Rgb(0x050206, .63f),
+                Rgb(0x050307, .92f), Mathf.InverseLerp(56f, 127f, y)));
+            DecisionPanel = Gradient(Rgb(0x250808), Rgb(0x0e0606), Rgb(0x080606), .55f);
+            Choice = ChoiceStrip(Rgb(0xad0408, .88f));
+            ChoiceHover = ChoiceStrip(Rgb(0xf41419));
+            Ribbon = Gradient(Rgb(0xb40008, .93f), Rgb(0x660305, .6f), Rgb(0x660305, 0f), .50f);
+            RibbonHover = Gradient(Rgb(0xfb0707), Rgb(0xce0505, .75f), Rgb(0xce0505, 0f), .60f);
+            Chapter = Gradient(Rgb(0x7f0c11, .76f), Rgb(0x431010, .8f), Rgb(0x100809, .86f), .45f);
             White = Paint(1, 1, (x, y) => Color.white);
             Transparent = Paint(1, 1, (x, y) => Color.clear);
             OptionRow = Gradient(Rgb(0xbc0707), Rgb(0x4b1212), Rgb(0x4b1212, 0f), .48f);
@@ -89,6 +100,17 @@ namespace Higurashi.IOS.Runtime
                 var t = x / 255f;
                 return t < stop ? Color.Lerp(left, middle, t / stop)
                     : Color.Lerp(middle, right, (t - stop) / (1f - stop));
+            });
+        }
+
+        private Texture2D ChoiceStrip(Color center)
+        {
+            return Paint(256, 1, (x, y) =>
+            {
+                var t = Mathf.Min(x, 255 - x) / 255f;
+                var edge = Rgb(0x4d0204, .76f);
+                return t < .13f ? Color.Lerp(Rgb(0x4d0204, 0f), edge, t / .13f)
+                    : Color.Lerp(edge, center, (t - .13f) / .37f);
             });
         }
 

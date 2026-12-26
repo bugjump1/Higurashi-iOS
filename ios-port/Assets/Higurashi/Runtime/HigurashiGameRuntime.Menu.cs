@@ -37,15 +37,14 @@ namespace Higurashi.IOS.Runtime
 
         private void DrawTitleScreen()
         {
-            var safe = GetGuiSafeArea();
             if (_chapterJumpVisible)
             {
-                DrawChapterJumpScreen(safe);
+                DrawChapterJumpScreen();
                 return;
             }
             if (_extrasVisible)
             {
-                DrawExtrasScreen(safe);
+                DrawExtrasScreen();
                 return;
             }
             if (_settingsVisible)

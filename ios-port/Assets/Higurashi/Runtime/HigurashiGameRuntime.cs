@@ -598,7 +598,6 @@ namespace Higurashi.IOS.Runtime
             _historyScroll = Vector2.zero;
             _historyAutoScrollPending = false;
             _chapterJumpSections.Clear();
-            _chapterJumpScroll = Vector2.zero;
             _messageTop = 0f;
             _defaultAdvFilter = null;
             _fragmentOverviewBackdrop = null;

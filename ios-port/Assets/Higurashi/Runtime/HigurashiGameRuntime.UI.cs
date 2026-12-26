@@ -33,7 +33,6 @@ namespace Higurashi.IOS.Runtime
         private GUIStyle _importDetailStyle;
         private GUIStyle _importDetailRightStyle;
         private PcSkin _skin;
-        private GUIStyle _menuBodyStyle;
         private GUIStyle _menuAccentStyle;
         private GUIStyle _menuButtonStyle;
         private int _styledTextPercent;
@@ -52,7 +51,6 @@ namespace Higurashi.IOS.Runtime
         private bool _extrasVisible;
         private bool _chapterJumpVisible;
         private readonly List<string> _chapterJumpSections = new List<string>();
-        private Vector2 _chapterJumpScroll;
         private readonly ChapterCompletionAutoSaveTracker _tipsChapterAutoSaveTracker =
             new ChapterCompletionAutoSaveTracker();
         private int _portCreditTapCount;
@@ -774,27 +772,6 @@ namespace Higurashi.IOS.Runtime
                 new Color(1f, 1f, 1f, Mathf.Clamp01(alpha)), _maskedTransitionMaterial);
         }
 
-        private void DrawChapterPreviewControls()
-        {
-            // The localized scenario texture already contains the PC labels and
-            // artwork.  Keep those visuals untouched and place touch targets over
-            // its “开始” and “退出” rows.
-            var content = GetContentRect();
-            var scale = UiScale;
-            var width = Mathf.Clamp(content.width * 0.24f, 190f * scale, 330f * scale);
-            var height = Mathf.Clamp(content.height * 0.065f, 42f * scale, 62f * scale);
-            var x = content.x + content.width * 0.075f;
-            var y = content.y + content.height * 0.785f;
-            if (PcButton(new Rect(x, y, width, height), "开始"))
-            {
-                ResolveChapterPreview(true);
-            }
-            if (PcButton(new Rect(x, y + height + 9f * scale, width, height), "退出"))
-            {
-                ResolveChapterPreview(false);
-            }
-        }
-
         private void ResolveChapterPreview(bool start)
         {
             if (_runtime == null || _host == null || !_host.ResolveChapterPreview(start, _runtime.Memory))
@@ -808,162 +785,6 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
             CaptureDialogueCheckpoint();
-        }
-
-        private void DrawTipsChapterScreen()
-        {
-            if (_saveLoadVisible)
-            {
-                DrawSaveLoadScreen();
-                return;
-            }
-
-            UnlockTipsMenu();
-            var currentChapter = ChapterProgressCount(_host.CurrentChapterNumber);
-            UnlockTipsThroughChapter(currentChapter);
-            TryPersistChapterJumpUnlockProgress(currentChapter);
-
-            var safe = GetGuiSafeArea();
-            FillRect(safe, Color.black);
-            var scale = UiScale;
-            // This checkpoint is deliberately independent of the optional
-            // auto-save setting: reaching the PC chapter screen must never
-            // make the player lose the completed chapter.
-            if (_tipsChapterAutoSaveTracker.TryRecordAutoSave(
-                    currentChapter, SaveChapterCompletionProgress))
-            {
-                ShowToast(SaveFlowPolicy.SaveResultToast(
-                    _lastChapterCompletionSaveResult, "已自动保存本章节进度"));
-            }
-            var entries = _host.GetNewChapterTips(_runtime.Memory);
-            var width = Mathf.Min(safe.width * 0.34f, 470f * scale);
-            var height = 62f * scale;
-            var gap = 22f * scale;
-            var totalHeight = height * 4f + gap * 3f;
-            var x = safe.center.x - width * 0.5f;
-            var y = safe.center.y - totalHeight * 0.5f;
-            if (entries.Count > 0 && PcButton(new Rect(x, y, width, height), "新的 TIPS", true))
-            {
-                EnterChapterTips(false);
-            }
-            else if (entries.Count == 0)
-            {
-                DrawDisabledPcButton(new Rect(x, y, width, height), "新的 TIPS", true);
-            }
-            y += height + gap;
-            if (PcButton(new Rect(x, y, width, height), "所有的 TIPS", true))
-            {
-                EnterChapterTips(true);
-            }
-            y += height + gap;
-            if (PcButton(new Rect(x, y, width, height), "保存与载入", true))
-            {
-                _saveLoadVisible = true;
-                SuppressInput();
-            }
-            y += height + gap;
-            if (PcButton(new Rect(x, y, width, height), "继续", true))
-            {
-                ContinuePastTips();
-            }
-            GUI.Label(new Rect(safe.x, y + height + 18f * scale,
-                    safe.width, 48f * scale),
-                "按“继续”进入下一章；之后仍可从主菜单的“追加内容”打开 TIPS。",
-                _panelTitleStyle);
-        }
-
-        private void DrawTipsListScreen()
-        {
-            var safe = GetGuiSafeArea();
-            if (_saveLoadVisible)
-            {
-                DrawSaveLoadScreen();
-                return;
-            }
-
-            var scale = UiScale;
-            FillRect(safe, Color.black);
-            var content = GetContentRect();
-            var panel = new Rect(content.x + content.width * 0.03f, content.y + content.height * 0.035f,
-                content.width * 0.94f, content.height * 0.93f);
-            FillRect(panel, new Color(0.025f, 0.025f, 0.028f, 0.98f));
-            DrawSectionHeader(panel, _host.TipsLibraryStandalone ? "TIPS 菜单" : "TIPS");
-            var entries = _host.GetVisibleTips(_runtime.Memory);
-            var pageCount = Mathf.Max(1, Mathf.CeilToInt(entries.Count / 8f));
-            var page = Mathf.Clamp(_host.TipsPage, 0, pageCount - 1);
-            var horizontalPadding = Mathf.Max(16f, 24f * scale);
-            var footerHeight = Mathf.Max(40f, 34f * scale);
-            var footerBottomPadding = Mathf.Max(8f, 12f * scale);
-            var footerY = panel.yMax - footerBottomPadding - footerHeight;
-            var gridTop = panel.y + Mathf.Max(54f, 70f * scale);
-            var sectionGap = Mathf.Max(8f, 12f * scale);
-            var bodyBottom = footerY - sectionGap;
-            var availableBodyHeight = Mathf.Max(120f, bodyBottom - gridTop);
-            var gridHeight = Mathf.Min(panel.height * 0.44f, availableBodyHeight * 0.54f);
-            gridHeight = Mathf.Max(Mathf.Min(96f, availableBodyHeight * 0.5f), gridHeight);
-            var grid = new Rect(panel.x + horizontalPadding, gridTop,
-                panel.width - horizontalPadding * 2f, gridHeight);
-            var gap = Mathf.Max(7f, 10f * scale);
-            var cardWidth = (grid.width - gap * 3f) / 4f;
-            var cardHeight = (grid.height - gap) * 0.5f;
-            var first = page * 8;
-            for (var i = 0; i < 8; i++)
-            {
-                var index = first + i;
-                if (index >= entries.Count)
-                {
-                    break;
-                }
-                var card = new Rect(grid.x + (i % 4) * (cardWidth + gap),
-                    grid.y + (i / 4) * (cardHeight + gap), cardWidth, cardHeight);
-                DrawTipEntry(card, entries[index]);
-            }
-
-            var selected = _host.GetSelectedTip();
-            var info = new Rect(panel.x + horizontalPadding, grid.yMax + sectionGap,
-                panel.width - horizontalPadding * 2f,
-                Mathf.Max(1f, bodyBottom - grid.yMax - sectionGap));
-            FillRect(info, new Color(0f, 0f, 0f, 0.36f));
-            if (selected == null)
-            {
-                GUI.Label(Inset(info, 16f * scale), "轻触一条 TIPS 查看；再次轻触即可阅读。", _statusStyle);
-            }
-            else
-            {
-                var detail = "TIPS " + (selected.Id + 1).ToString("00") + "\n" + selected.DisplayTitle +
-                    "\n简介：" + (string.IsNullOrWhiteSpace(selected.Description)
-                        ? "再次轻触此预览框进入阅读。"
-                        : selected.Description);
-                var detailPaddingX = Mathf.Max(10f, 16f * scale);
-                var detailPaddingY = Mathf.Max(7f, 10f * scale);
-                var detailRect = new Rect(info.x + detailPaddingX, info.y + detailPaddingY,
-                    info.width - detailPaddingX * 2f, info.height - detailPaddingY * 2f);
-                GUI.Label(detailRect, detail,
-                    FitWrappedLabelStyle(_panelTitleStyle, detail, detailRect,
-                        Mathf.Max(14, Mathf.RoundToInt(15f * scale))));
-            }
-
-            var navWidth = Mathf.Min(150f * scale, panel.width * 0.17f);
-            if (page > 0 && PcButton(new Rect(panel.xMax - navWidth * 2f - 38f * scale,
-                    footerY, navWidth, footerHeight),
-                    "上一页", true))
-            {
-                _host.ChangeTipsPage(-1, _runtime.Memory);
-                SuppressInput();
-            }
-            if (page < pageCount - 1 && PcButton(new Rect(panel.xMax - navWidth - 26f * scale,
-                    footerY, navWidth, footerHeight), "下一页", true))
-            {
-                _host.ChangeTipsPage(1, _runtime.Memory);
-                SuppressInput();
-            }
-            GUI.Label(new Rect(panel.center.x - 70f * scale, footerY, 140f * scale, footerHeight),
-                (page + 1) + " / " + pageCount, _panelTitleStyle);
-            if (PcButton(new Rect(panel.x + 18f * scale, footerY,
-                    160f * scale, footerHeight), "关闭", true))
-            {
-                ExitTipsLibrary();
-            }
         }
 
         private void DrawFullFrameBlackLayer(Rect content, PresentationLayer layer)
@@ -993,160 +814,6 @@ namespace Higurashi.IOS.Runtime
             GUI.color = new Color(1f, 1f, 1f, Mathf.Clamp01(alpha));
             GUI.DrawTexture(content, layer.Texture, ScaleMode.StretchToFill, true);
             GUI.color = previous;
-        }
-
-        private void DrawTipEntry(Rect rect, HigurashiTipDefinition entry)
-        {
-            var selected = _host.SelectedTipId == entry.Id;
-            FillRect(rect, new Color(0.12f, 0.015f, 0.015f, 0.96f));
-            var preview = _host.GetTipPreview(entry, _runtime.Memory, selected);
-            if (preview != null)
-            {
-                GUI.DrawTexture(rect, preview, ScaleMode.ScaleToFit, true);
-                FillRect(rect, new Color(0f, 0f, 0f, selected ? 0.04f : 0.16f));
-            }
-            else
-            {
-                FillRect(rect, new Color(0.12f, 0.015f, 0.015f, 0.88f));
-            }
-            var caption = new Rect(rect.x, rect.y + rect.height * 0.58f,
-                rect.width, rect.height * 0.42f);
-            FillRect(caption, new Color(0f, 0f, 0f, selected ? 0.68f : 0.78f));
-            var label = "TIPS " + (entry.Id + 1).ToString("00") + "\n" + entry.DisplayTitle;
-            GUI.Label(Inset(caption, 4f * UiScale), label, _tipCardStyle);
-            if (GUI.Button(rect, GUIContent.none, GUIStyle.none))
-            {
-                if (selected)
-                {
-                    StartSelectedTip();
-                }
-                else
-                {
-                    _host.SelectTip(entry.Id, _runtime.Memory);
-                    SuppressInput();
-                }
-            }
-        }
-
-        private void DrawExtrasScreen(Rect safe)
-        {
-            var scale = UiScale;
-            FillRect(safe, Color.black);
-            var panel = new Rect(safe.x + safe.width * 0.16f, safe.y + safe.height * 0.12f,
-                safe.width * 0.68f, safe.height * 0.76f);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "追加内容");
-
-            if (_chapterJumpSections.Count == 0 && _host != null)
-            {
-                _chapterJumpSections.AddRange(_host.GetChapterJumpSections());
-            }
-
-            var width = Mathf.Min(panel.width * 0.66f, 520f * scale);
-            var height = 58f * scale;
-            var gap = 14f * scale;
-            var x = panel.center.x - width * 0.5f;
-            var buttonCount = IsBonusContentUnlocked ? 4 : 3;
-            var groupHeight = buttonCount * height + (buttonCount - 1) * gap;
-            var y = panel.center.y - groupHeight * 0.5f;
-            var unlocked = Mathf.Max(ChapterProgressCount(_host.CurrentChapterNumber),
-                PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0));
-            if (_chapterJumpSections.Count > 0 && unlocked > 0 &&
-                PcButton(new Rect(x, y, width, height), "章节跳跃", true))
-            {
-                _chapterJumpVisible = true;
-                SuppressInput();
-            }
-            else if (_chapterJumpSections.Count == 0 || unlocked <= 0)
-            {
-                DrawDisabledPcButton(new Rect(x, y, width, height), "章节跳跃", true);
-            }
-
-            y += height + gap;
-            var tipsUnlockedChapter = GetTipsUnlockedChapter();
-            var hasUnlockedTips = _host.HasUnlockedTips(
-                _runtime.Memory, tipsUnlockedChapter);
-            if (hasUnlockedTips &&
-                PcButton(new Rect(x, y, width, height), "查看 TIPS", true))
-            {
-                OpenTipsLibrary();
-            }
-            else if (!hasUnlockedTips)
-            {
-                DrawDisabledPcButton(new Rect(x, y, width, height),
-                    "查看 TIPS（未解锁）", true);
-            }
-            y += height + gap;
-            if (IsBonusContentUnlocked)
-            {
-                if (PcButton(new Rect(x, y, width, height), BonusContentName, true))
-                {
-                    StartBonusContent();
-                }
-                y += height + gap;
-            }
-            if (PcButton(new Rect(x, y, width, height), "返回", true))
-            {
-                _extrasVisible = false;
-                _chapterJumpVisible = false;
-                SuppressInput();
-            }
-        }
-
-        private void DrawChapterJumpScreen(Rect safe)
-        {
-            var scale = UiScale;
-            FillRect(safe, Color.black);
-            var panel = new Rect(safe.x + safe.width * 0.10f, safe.y + safe.height * 0.06f,
-                safe.width * 0.80f, safe.height * 0.88f);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "章节跳跃");
-
-            if (_chapterJumpSections.Count == 0 && _host != null)
-            {
-                _chapterJumpSections.AddRange(_host.GetChapterJumpSections());
-            }
-
-            var unlocked = Mathf.Clamp(Mathf.Max(ChapterProgressCount(_host.CurrentChapterNumber),
-                PlayerPrefs.GetInt(ChapterJumpUnlockedKey, 0)), 0, _chapterJumpSections.Count);
-            var list = new Rect(panel.x + 30f * scale, panel.y + 72f * scale,
-                panel.width - 60f * scale, panel.height - 142f * scale);
-            if (unlocked <= 0)
-            {
-                GUI.Label(Inset(list, 18f * scale), "完成章节后，这里会显示可跳转的章节。", _menuBodyStyle);
-            }
-            else
-            {
-                var gap = 10f * scale;
-                var columns = safe.width < 700f * scale ? 1 : 2;
-                var rowHeight = 52f * scale;
-                var rows = Mathf.CeilToInt(unlocked / (float)columns);
-                var content = new Rect(0f, 0f, list.width, rows * (rowHeight + gap));
-                _chapterJumpScroll = GUI.BeginScrollView(list, _chapterJumpScroll, content);
-                for (var i = 0; i < unlocked; i++)
-                {
-                    var section = _chapterJumpSections[i];
-                    var label = "第" + (i + 1) +
-                                (HigurashiActiveChapter.Profile.EpisodeNumber >= 5 ? "章" : "天");
-                    var column = i % columns;
-                    var row = i / columns;
-                    var button = new Rect(column * (list.width / columns) + gap * 0.5f,
-                        row * (rowHeight + gap), list.width / columns - gap, rowHeight);
-                    if (PcButton(button, HigurashiActiveChapter.Profile.ChineseChapterTitle + " " + label,
-                            true))
-                    {
-                        StartChapterJump(section);
-                    }
-                }
-                GUI.EndScrollView();
-            }
-
-            if (PcButton(new Rect(panel.center.x - 145f * scale, panel.yMax - 52f * scale,
-                    290f * scale, 38f * scale), "返回", true))
-            {
-                _chapterJumpVisible = false;
-                SuppressInput();
-            }
         }
 
         private void StartChapterJump(string section)
@@ -1368,64 +1035,6 @@ namespace Higurashi.IOS.Runtime
             _portCreditTapDeadline = 0f;
             UnlockNextChapterFromPortCredit();
             SuppressInput();
-        }
-
-        private void DrawChoices()
-        {
-            if (TryDrawConsoleChoiceOverlay())
-            {
-                return;
-            }
-            if (TryDrawScriptedChoiceOverlay())
-            {
-                return;
-            }
-
-            var safe = GetGuiSafeArea();
-            DrawModalShade(safe);
-            var scale = UiScale;
-            var width = Mathf.Min(820f * scale, safe.width - 80f * scale);
-            var x = safe.x + (safe.width - width) * 0.5f;
-            var height = Mathf.Max(64f * scale, 56f * scale);
-            var choiceStyle = new GUIStyle(_pcButtonStyle)
-            {
-                wordWrap = true,
-                clipping = TextClipping.Clip,
-                padding = new RectOffset(Mathf.RoundToInt(18f * scale),
-                    Mathf.RoundToInt(18f * scale), Mathf.RoundToInt(8f * scale),
-                    Mathf.RoundToInt(8f * scale))
-            };
-            var choiceHeights = new float[_host.Choices.Count];
-            var totalChoicesHeight = 0f;
-            for (var i = 0; i < _host.Choices.Count; i++)
-            {
-                var measured = choiceStyle.CalcHeight(new GUIContent(_host.Choices[i]), width);
-                choiceHeights[i] = Mathf.Max(height, measured + 12f * scale);
-                totalChoicesHeight += choiceHeights[i];
-            }
-            var totalHeight = totalChoicesHeight + Mathf.Max(0, _host.Choices.Count - 1) * 10f * scale;
-            var verticalMargin = 12f * scale;
-            var maxPromptHeight = Mathf.Max(48f * scale,
-                safe.height - totalHeight - verticalMargin * 2f);
-            var desiredPromptHeight = Mathf.Max(96f * scale,
-                _panelTitleStyle.CalcHeight(new GUIContent(_host.Dialogue), width));
-            var promptHeight = Mathf.Min(desiredPromptHeight, maxPromptHeight);
-            var y = Mathf.Max(safe.y + verticalMargin,
-                safe.y + (safe.height - totalHeight - promptHeight) * 0.5f);
-            var promptRect = new Rect(x, y, width, promptHeight);
-            GUI.Label(promptRect, _host.Dialogue,
-                FitWrappedLabelStyle(_panelTitleStyle, _host.Dialogue, promptRect, 16));
-            y += promptHeight;
-            for (var i = 0; i < _host.Choices.Count; i++)
-            {
-                var choiceRect = new Rect(x, y, width, choiceHeights[i]);
-                if (GUI.Button(choiceRect, _host.Choices[i], choiceStyle))
-                {
-                    SelectChoice(i);
-                    return;
-                }
-                y += choiceHeights[i] + 10f * scale;
-            }
         }
 
         private bool TryDrawConsoleChoiceOverlay()
@@ -1679,41 +1288,6 @@ namespace Higurashi.IOS.Runtime
                 _host.HistoryVisible = false;
                 _historyAutoScrollPending = false;
                 SuppressInput();
-            }
-        }
-
-        private void DrawBadEndingDecision()
-        {
-            var safe = GetGuiSafeArea();
-            DrawModalShade(safe);
-            var scale = UiScale;
-            var width = Mathf.Min(760f * scale, safe.width - 64f * scale);
-            var height = Mathf.Min(360f * scale, safe.height - 54f * scale);
-            var panel = new Rect(safe.center.x - width * 0.5f,
-                safe.center.y - height * 0.5f, width, height);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "坏结局");
-
-            var messageRect = new Rect(panel.x + 38f * scale, panel.y + 82f * scale,
-                panel.width - 76f * scale, 92f * scale);
-            GUI.Label(messageRect,
-                "本路线已结束。可以返回刚才的剧情选项重新选择，或返回主菜单。",
-                FitWrappedLabelStyle(_menuBodyStyle,
-                    "本路线已结束。可以返回刚才的剧情选项重新选择，或返回主菜单。",
-                    messageRect, 16));
-
-            var gap = 18f * scale;
-            var buttonWidth = (panel.width - 76f * scale - gap) * 0.5f;
-            var buttonY = panel.yMax - 72f * scale;
-            if (PcButton(new Rect(panel.x + 38f * scale, buttonY,
-                    buttonWidth, 46f * scale), "回到选项", true))
-            {
-                ReturnToStoryChoice();
-            }
-            if (PcButton(new Rect(panel.x + 38f * scale + buttonWidth + gap,
-                    buttonY, buttonWidth, 46f * scale), "返回主菜单", true))
-            {
-                AcceptBadEndingAndReturnToTitle();
             }
         }
 
@@ -2125,14 +1699,6 @@ namespace Higurashi.IOS.Runtime
             return fitted;
         }
 
-        private void DrawDisabledPcButton(Rect rect, string text, bool small = false)
-        {
-            var enabled = GUI.enabled;
-            GUI.enabled = false;
-            GUI.Button(rect, text, small ? _pcSmallButtonStyle : _pcButtonStyle);
-            GUI.enabled = enabled;
-        }
-
         private void DrawPanel(Rect rect, Color color)
         {
             FillRect(rect, color);
@@ -2336,9 +1902,6 @@ namespace Higurashi.IOS.Runtime
             }
             if (!resized) return;
 
-            _menuBodyStyle = MakeStyle(FontPixels(0.027f, 20, 44),
-                TextAnchor.UpperLeft, FontStyle.Normal, Color.white);
-            _menuBodyStyle.wordWrap = true;
             _menuAccentStyle = MakeStyle(FontPixels(0.025f, 18, 41),
                 TextAnchor.MiddleLeft, FontStyle.Bold, new Color(1f, 0.86f, 0.82f));
             _statusStyle = MakeStyle(FontPixels(0.021f, 19, 35),
@@ -2405,6 +1968,7 @@ namespace Higurashi.IOS.Runtime
             _fragmentButton = null;
             CreateMenuStyles();
             CreateControlStyles();
+            CreateContentStyles();
             _styledForHeight = safeHeight;
         }
 

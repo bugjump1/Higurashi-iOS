@@ -187,6 +187,7 @@ namespace Higurashi.IOS.Runtime.Buriko
         public bool TipReading => _tipReading;
         public bool AppendNext => _appendNext;
         public int TipsPage => _tipsPage;
+        internal bool NewTipsOnly => _tipsScope == TipsVisibilityPolicy.ScopeNewOnly;
         public int SelectedTipId => _selectedTipId;
         public int CurrentChapterNumber => _memory == null ? 0 : Math.Max(0, _memory.GetLocalFlag("ChapterNumber"));
         public Texture2D TipsBackgroundTexture => _tipsBackgroundTexture;
@@ -5951,6 +5952,8 @@ namespace Higurashi.IOS.Runtime.Buriko
         public string Title;
         public string TitleJp;
         public string Description;
+        [NonSerialized] public int DisplayNumber;
+        [NonSerialized] public string OpeningLine;
         [NonSerialized] public string PreviewName;
         [NonSerialized] public string SelectedPreviewName;
 
@@ -5982,6 +5985,8 @@ namespace Higurashi.IOS.Runtime.Buriko
                 }
             }
             _entries.Sort((left, right) => left.Id.CompareTo(right.Id));
+            // EP02-08 ids need not start at zero. Number the full catalog before filtering.
+            for (var i = 0; i < _entries.Count; i++) _entries[i].DisplayNumber = i + 1;
         }
 
         public static HigurashiTipsCatalog Empty { get; } =
