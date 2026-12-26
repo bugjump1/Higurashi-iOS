@@ -20,7 +20,6 @@ namespace Higurashi.IOS.Runtime
         private GUIStyle _panelTitleStyle;
         private GUIStyle _saveSummaryStyle;
         private GUIStyle _tipCardStyle;
-        private GUIStyle _slotStyle;
         private GUIStyle _sliderStyle;
         private GUIStyle _sliderThumbStyle;
         private GUIStyle _sectionHeaderStyle;
@@ -33,15 +32,11 @@ namespace Higurashi.IOS.Runtime
         private GUIStyle _importPercentStyle;
         private GUIStyle _importDetailStyle;
         private GUIStyle _importDetailRightStyle;
-        private Texture2D _buttonNormal;
-        private Texture2D _buttonHover;
-        private Texture2D _buttonActive;
-        private Texture2D _roundedPanel;
-        private Texture2D _sliderTrack;
-        private Texture2D _sliderFill;
-        private Texture2D _sliderThumb;
-        private Texture2D _sectionHeader;
-        private Texture2D _transparent;
+        private PcSkin _skin;
+        private GUIStyle _menuBodyStyle;
+        private GUIStyle _menuAccentStyle;
+        private GUIStyle _menuButtonStyle;
+        private int _styledTextPercent;
         private Texture2D _creditsSeriesLogo;
         private Texture2D _creditsChapterTitle;
         private Material _maskedTransitionMaterial;
@@ -75,7 +70,7 @@ namespace Higurashi.IOS.Runtime
         {
             EnsureStyles();
             GUI.color = Color.black;
-            GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), _solidWhite);
+            GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), _skin.White);
             GUI.color = Color.white;
 
             if (_runtime == null)
@@ -1119,7 +1114,7 @@ namespace Higurashi.IOS.Runtime
                 panel.width - 60f * scale, panel.height - 142f * scale);
             if (unlocked <= 0)
             {
-                GUI.Label(Inset(list, 18f * scale), "完成章节后，这里会显示可跳转的章节。", _dialogueStyle);
+                GUI.Label(Inset(list, 18f * scale), "完成章节后，这里会显示可跳转的章节。", _menuBodyStyle);
             }
             else
             {
@@ -1214,6 +1209,14 @@ namespace Higurashi.IOS.Runtime
             }
         }
 
+        private void DrawFragmentPanel(Rect panel, string title)
+        {
+            FillRect(panel, new Color(.049f, .028f, .10f, .94f));
+            FillRect(new Rect(panel.x, panel.y, 3f * UiScale, panel.height),
+                new Color(.64f, .47f, .87f));
+            DrawSectionHeader(panel, title, _skin.FragmentHeader);
+        }
+
         private void DrawFragmentChapterScreen()
         {
             var safe = GetGuiSafeArea();
@@ -1227,15 +1230,14 @@ namespace Higurashi.IOS.Runtime
             var scale = UiScale;
             var panel = new Rect(safe.x + safe.width * 0.14f, safe.y + safe.height * 0.13f,
                 safe.width * 0.72f, safe.height * 0.74f);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "碎片编织");
+            DrawFragmentPanel(panel, "碎片编织");
             var text =
                 "剧情将在这里进入碎片编织流程。\n\n" +
                 "进入碎片列表后，先轻触碎片查看解锁条件；\n" +
                 "满足条件的碎片可以阅读，读完会推动后续可阅读内容。\n\n" +
                 "所有可读碎片都需要依次阅读，不会出现选错路线。";
             GUI.Label(new Rect(panel.x + 42f * scale, panel.y + 86f * scale,
-                panel.width - 84f * scale, panel.height - 210f * scale), text, _dialogueStyle);
+                panel.width - 84f * scale, panel.height - 210f * scale), text, _menuBodyStyle);
 
             var buttonWidth = Mathf.Min(360f * scale, panel.width * 0.42f);
             var buttonHeight = 46f * scale;
@@ -1481,15 +1483,14 @@ namespace Higurashi.IOS.Runtime
             var scale = UiScale;
             var panel = new Rect(safe.x + safe.width * 0.14f, safe.y + safe.height * 0.09f,
                 safe.width * 0.72f, safe.height * 0.82f);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "碎片操作说明");
+            DrawFragmentPanel(panel, "碎片操作说明");
             var text =
                 "轻触一个碎片\n显示名称、状态与解锁条件。\n\n" +
                 "再次轻触该碎片，或按“阅读此碎片”\n进入已经满足条件的内容。\n\n" +
                 "灰色/锁定状态表示条件尚未满足；\n" +
                 "可用底部“上一页／下一页”浏览全部碎片。";
             GUI.Label(new Rect(panel.x + 42f * scale, panel.y + 84f * scale,
-                panel.width - 84f * scale, panel.height - 155f * scale), text, _dialogueStyle);
+                panel.width - 84f * scale, panel.height - 155f * scale), text, _menuBodyStyle);
             if (PcButton(new Rect(panel.center.x - 160f * scale, panel.yMax - 58f * scale,
                     320f * scale, 43f * scale), "我知道了", true))
             {
@@ -1511,12 +1512,11 @@ namespace Higurashi.IOS.Runtime
             var scale = UiScale;
             var panel = new Rect(safe.x + safe.width * 0.14f, safe.y + safe.height * 0.20f,
                 safe.width * 0.72f, safe.height * 0.60f);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "提示");
+            DrawFragmentPanel(panel, "提示");
             GUI.Label(new Rect(panel.x + 42f * scale, panel.y + 92f * scale,
                 panel.width - 84f * scale, panel.height - 185f * scale),
                 "请再次阅读‘碎片50 祭囃篇的碎片’，以继续正篇流程。",
-                _dialogueStyle);
+                _menuBodyStyle);
             if (PcButton(new Rect(panel.center.x - 160f * scale, panel.yMax - 58f * scale,
                     320f * scale, 43f * scale), "我知道了", true))
             {
@@ -1645,7 +1645,7 @@ namespace Higurashi.IOS.Runtime
             var scale = UiScale;
             var isEpisodeEight = HigurashiActiveChapter.Profile.EpisodeNumber == 8;
             GUI.color = new Color(0f, 0f, 0f, 0.16f);
-            GUI.DrawTexture(content, _solidWhite);
+            GUI.DrawTexture(content, _skin.White);
             GUI.color = Color.white;
 
             if (isEpisodeEight)
@@ -1657,7 +1657,7 @@ namespace Higurashi.IOS.Runtime
             var left = content.x + 34f * scale;
             var top = content.y + 22f * scale;
             DrawShadowLabel(new Rect(left, top, content.width * 0.52f, 64f * scale),
-                "YCX STUDIOS 汉化组", _titleStyle);
+                "YCX STUDIOS 汉化组", _creditsTitleStyle);
             GUI.Label(new Rect(content.xMax - content.width * 0.38f - 30f * scale,
                     content.y + 26f * scale, content.width * 0.38f, 82f * scale),
                 "寒蝉鸣泣之时\n" + HigurashiActiveChapter.Profile.ChineseChapterTitle,
@@ -1673,7 +1673,7 @@ namespace Higurashi.IOS.Runtime
                 credits, _dialogueStyle);
             DrawShadowLabel(new Rect(content.x, content.yMax - 145f * scale,
                     content.width, 58f * scale),
-                "简体中文版汉化补丁 Ver 1.4", _titleStyle);
+                "简体中文版汉化补丁 Ver 1.4", _creditsTitleStyle);
             GUI.Label(new Rect(content.x, content.yMax - 82f * scale,
                     content.width, 38f * scale),
                 "哔哩哔哩专栏　×　其乐 KeyLol　共同发布", _panelTitleStyle);
@@ -1961,6 +1961,23 @@ namespace Higurashi.IOS.Runtime
             return PcButton(rect, text, true) && !suppressForFastStop;
         }
 
+        private bool MenuButton(Rect rect, PcSkin.Icon icon, string label)
+        {
+            // Reserve the same leading column even when the return prompt expands to nine glyphs.
+            var size = Mathf.Min(rect.height * .58f, rect.width * .11f);
+            var gap = size * .38f;
+            var font = Mathf.Min(_pcButtonStyle.fontSize,
+                Mathf.Max(1, (int)((rect.width - size - gap - 28f) / 9f)));
+            var centered = (rect.width - size - gap - 6f * font) * .5f;
+            var left = Mathf.Max(0f, Mathf.Min(centered, rect.width - size - gap - 9f * font - 10f));
+            _menuButtonStyle.fontSize = font;
+            _menuButtonStyle.padding.left = Mathf.RoundToInt(left + size + gap);
+            var clicked = GUI.Button(rect, label, _menuButtonStyle);
+            GUI.DrawTexture(new Rect(rect.x + left, rect.center.y - size * .5f, size, size),
+                _skin.GetIcon(icon));
+            return clicked;
+        }
+
         private void DrawSystemMenu()
         {
             var safe = GetGuiSafeArea();
@@ -1980,7 +1997,7 @@ namespace Higurashi.IOS.Runtime
             var x = panel.xMax - width - 28f * scale;
             var y = panel.y + 78f * scale;
             var h = 58f * scale;
-            if (PcButton(new Rect(x, y, width, h), "保存与载入"))
+            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Save, "保存与载入"))
             {
                 _systemMenuVisible = false;
                 _returnTitleConfirm = false;
@@ -1989,7 +2006,7 @@ namespace Higurashi.IOS.Runtime
                 SuppressInput();
             }
             y += h + 12f * scale;
-            if (PcButton(new Rect(x, y, width, h), "系统设置"))
+            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Settings, "系统设置"))
             {
                 _systemMenuVisible = false;
                 _returnTitleConfirm = false;
@@ -1998,7 +2015,7 @@ namespace Higurashi.IOS.Runtime
                 SuppressInput();
             }
             y += h + 12f * scale;
-            if (PcButton(new Rect(x, y, width, h), "隐藏文本框"))
+            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Hide, "隐藏文本框"))
             {
                 _host.ToggleWindow();
                 CloseAllModals();
@@ -2024,7 +2041,7 @@ namespace Higurashi.IOS.Runtime
                     SuppressInput();
                 }
             }
-            else if (PcButton(new Rect(x, y, width, h),
+            else if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Home,
                     _returnTitleConfirm ? "再次点击返回主菜单" : "返回到主菜单"))
             {
                 if (_returnTitleConfirm)
@@ -2042,7 +2059,7 @@ namespace Higurashi.IOS.Runtime
                 SuppressInput();
             }
             y += h + 12f * scale;
-            if (PcButton(new Rect(x, y, width, h), "操作说明"))
+            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Help, "操作说明"))
             {
                 _systemMenuVisible = false;
                 _returnTitleConfirm = false;
@@ -2051,7 +2068,7 @@ namespace Higurashi.IOS.Runtime
                 SuppressInput();
             }
             y += h + 12f * scale;
-            if (PcButton(new Rect(x, y, width, h), "关闭菜单"))
+            if (MenuButton(new Rect(x, y, width, h), PcSkin.Icon.Close, "关闭菜单"))
             {
                 CloseAllModals();
                 SuppressInput();
@@ -2060,7 +2077,7 @@ namespace Higurashi.IOS.Runtime
             GUI.Label(new Rect(panel.x + 34f * scale, panel.y + 115f * scale,
                     panel.width * 0.43f, panel.height * 0.55f),
                 "触控快捷操作\n\n单指轻触／右→左　推进剧情\n单指左→右　回到上一文本框\n上划　查看记录\n下划　隐藏／显示文本框\n三指左→右　快速回退\n三指右→左　快速前进\n快进中任意触摸　停止",
-                _dialogueStyle);
+                _menuBodyStyle);
         }
 
         private void DrawSaveLoadScreen()
@@ -2070,7 +2087,7 @@ namespace Higurashi.IOS.Runtime
             var scale = UiScale;
             var panel = new Rect(safe.x + safe.width * 0.06f, safe.y + safe.height * 0.04f,
                 safe.width * 0.88f, safe.height * 0.92f);
-            DrawPanel(panel, new Color(0.09f, 0f, 0f, 0.94f));
+            DrawPcModalPanel(panel);
             DrawSectionHeader(panel, "保存与载入");
 
             var margin = 24f * scale;
@@ -2105,7 +2122,7 @@ namespace Higurashi.IOS.Runtime
             var margin = 24f * scale;
             var labelWidth = 145f * scale;
             var gap = 10f * scale;
-            GUI.Label(new Rect(panel.x + margin, y, labelWidth, 38f * scale), label, _speakerStyle);
+            GUI.Label(new Rect(panel.x + margin, y, labelWidth, 38f * scale), label, _menuAccentStyle);
             var x = panel.x + margin + labelWidth;
             var width = (panel.width - margin * 2f - labelWidth - gap * 2f) / 3f;
             for (var index = 0; index < 3; index++)
@@ -2129,8 +2146,10 @@ namespace Higurashi.IOS.Runtime
         private void DrawSaveSlot(int slot, Rect rect)
         {
             var scale = UiScale;
-            GUI.Box(rect, GUIContent.none, _slotStyle);
             var info = ReadSaveSlotInfo(slot);
+            GUI.DrawTexture(rect, info == null ? _skin.EmptySlot : _skin.Slot);
+            FillRect(new Rect(rect.x, rect.y, 4f * scale, rect.height), info == null
+                ? new Color(.46f, .31f, .31f) : new Color(.73f, .21f, .21f));
             var canSave = CanSaveGame() && slot != LatestSaveSlot;
             var buttonWidth = 82f * scale;
             var buttonGap = 6f * scale;
@@ -2144,7 +2163,7 @@ namespace Higurashi.IOS.Runtime
                 slot == LatestSaveSlot
                     ? "最新保存"
                     : "文件 " + (slot - 1).ToString("00", CultureInfo.InvariantCulture),
-                _speakerStyle);
+                _menuAccentStyle);
             GUI.Label(new Rect(textX, rect.y + 29f * scale, textWidth, rect.height - 31f * scale),
                 info == null
                     ? "— 空存档 —"
@@ -2353,7 +2372,6 @@ namespace Higurashi.IOS.Runtime
                 _host.ApplySettings(_runtime.Memory);
                 SaveSettings();
                 _settingsVisible = false;
-                _styledForHeight = 0f;
                 SuppressInput();
             }
         }
@@ -2366,10 +2384,10 @@ namespace Higurashi.IOS.Runtime
             y += 28f * scale;
             var sliderRect = new Rect(x, y, width, 26f * scale);
             var trackRect = new Rect(x, y + 8f * scale, width, 10f * scale);
-            GUI.DrawTexture(trackRect, _sliderTrack, ScaleMode.StretchToFill, true);
+            GUI.DrawTexture(trackRect, _skin.Track, ScaleMode.StretchToFill, true);
             var normalized = Mathf.InverseLerp(minimum, maximum, value);
             GUI.DrawTexture(new Rect(trackRect.x, trackRect.y, trackRect.width * normalized,
-                trackRect.height), _sliderFill, ScaleMode.StretchToFill, true);
+                trackRect.height), _skin.Fill, ScaleMode.StretchToFill, true);
             value = Mathf.RoundToInt(GUI.HorizontalSlider(sliderRect,
                 value, minimum, maximum, _sliderStyle, _sliderThumbStyle));
             y += 38f * scale;
@@ -2393,7 +2411,7 @@ namespace Higurashi.IOS.Runtime
                 "三指右→左　逐句快速前进\n" +
                 "快速前进／回退中任意触摸　立即停止";
             GUI.Label(new Rect(panel.x + 42f * scale, panel.y + 84f * scale,
-                panel.width - 84f * scale, panel.height - 155f * scale), text, _dialogueStyle);
+                panel.width - 84f * scale, panel.height - 155f * scale), text, _menuBodyStyle);
             if (PcButton(new Rect(panel.center.x - 160f * scale, panel.yMax - 58f * scale,
                     320f * scale, 43f * scale), "我知道了", true))
             {
@@ -2502,10 +2520,10 @@ namespace Higurashi.IOS.Runtime
             var textScale = Mathf.Clamp(_settings != null ? _settings.textScale : 100, 80, 150) / 100f;
             var labelStyle = new GUIStyle(_pcButtonStyle)
             {
-                normal = { background = _transparent },
-                hover = { background = _transparent },
-                active = { background = _transparent },
-                focused = { background = _transparent },
+                normal = { background = _skin.Transparent },
+                hover = { background = _skin.Transparent },
+                active = { background = _skin.Transparent },
+                focused = { background = _skin.Transparent },
                 wordWrap = true,
                 clipping = TextClipping.Clip,
                 fontSize = Mathf.RoundToInt(Mathf.Clamp(content.height * 0.030f * textScale, 18f, 48f)),
@@ -2583,10 +2601,10 @@ namespace Higurashi.IOS.Runtime
             var textScale = Mathf.Clamp(_settings != null ? _settings.textScale : 100, 80, 150) / 100f;
             var labelStyle = new GUIStyle(_pcButtonStyle)
             {
-                normal = { background = _transparent },
-                hover = { background = _transparent },
-                active = { background = _transparent },
-                focused = { background = _transparent },
+                normal = { background = _skin.Transparent },
+                hover = { background = _skin.Transparent },
+                active = { background = _skin.Transparent },
+                focused = { background = _skin.Transparent },
                 wordWrap = true,
                 clipping = TextClipping.Clip,
                 fontSize = Mathf.RoundToInt(Mathf.Clamp(content.height * 0.034f * textScale, 20f, 52f)),
@@ -2732,7 +2750,7 @@ namespace Higurashi.IOS.Runtime
                 panel.width - 76f * scale, 92f * scale);
             GUI.Label(messageRect,
                 "本路线已结束。可以返回刚才的剧情选项重新选择，或返回主菜单。",
-                FitWrappedLabelStyle(_dialogueStyle,
+                FitWrappedLabelStyle(_menuBodyStyle,
                     "本路线已结束。可以返回刚才的剧情选项重新选择，或返回主菜单。",
                     messageRect, 16));
 
@@ -2774,7 +2792,7 @@ namespace Higurashi.IOS.Runtime
             var header = new Rect(panel.x + 24f * scale, panel.y + panel.height * 0.035f,
                 Mathf.Min(430f * scale, panel.width * 0.48f),
                 Mathf.Clamp(panel.height * 0.085f, 30f, 42f * scale));
-            GUI.DrawTexture(header, _sectionHeader, ScaleMode.StretchToFill, true);
+            GUI.DrawTexture(header, _skin.Header, ScaleMode.StretchToFill, true);
             GUI.Label(new Rect(header.x + 16f * scale, header.y,
                     header.width - 24f * scale, header.height),
                 "数据包导入", _sectionHeaderStyle);
@@ -3179,24 +3197,21 @@ namespace Higurashi.IOS.Runtime
 
         private void DrawPanel(Rect rect, Color color)
         {
-            var previous = GUI.color;
-            GUI.color = color;
-            GUI.DrawTexture(rect, _roundedPanel, ScaleMode.StretchToFill, true);
-            GUI.color = previous;
+            FillRect(rect, color);
+            FillRect(new Rect(rect.x, rect.y, 3f * UiScale, rect.height),
+                new Color(.85f, .18f, .15f));
         }
 
         private void DrawPcModalPanel(Rect rect)
         {
-            var border = Mathf.Max(1f, 1.5f * UiScale);
-            FillRect(rect, new Color(0.88f, 0.88f, 0.88f, 0.72f));
-            FillRect(Inset(rect, border), new Color(0.005f, 0.005f, 0.008f, 0.91f));
+            GUI.DrawTexture(rect, _skin.Panel);
         }
 
         private void FillRect(Rect rect, Color color)
         {
             var previous = GUI.color;
             GUI.color = color;
-            GUI.DrawTexture(rect, _solidWhite, ScaleMode.StretchToFill, true);
+            GUI.DrawTexture(rect, _skin.White, ScaleMode.StretchToFill, true);
             GUI.color = previous;
         }
 
@@ -3204,16 +3219,16 @@ namespace Higurashi.IOS.Runtime
         {
             var previous = GUI.color;
             GUI.color = new Color(0f, 0f, 0f, 0.52f);
-            GUI.DrawTexture(safe, _solidWhite);
+            GUI.DrawTexture(safe, _skin.White);
             GUI.color = previous;
         }
 
-        private void DrawSectionHeader(Rect panel, string title)
+        private void DrawSectionHeader(Rect panel, string title, Texture2D background = null)
         {
             var scale = UiScale;
             var rect = new Rect(panel.x + 18f * scale, panel.y + 14f * scale,
                 Mathf.Min(panel.width * 0.48f, 470f * scale), 40f * scale);
-            GUI.DrawTexture(rect, _sectionHeader, ScaleMode.StretchToFill, true);
+            GUI.DrawTexture(rect, background ?? _skin.Header, ScaleMode.StretchToFill, true);
             GUI.Label(new Rect(rect.x + 20f * scale, rect.y, rect.width - 30f * scale, rect.height),
                 title, _sectionHeaderStyle);
         }
@@ -3346,64 +3361,66 @@ namespace Higurashi.IOS.Runtime
         private void EnsureStyles()
         {
             var safeHeight = GetGuiSafeArea().height;
-            if (_titleStyle != null && Mathf.Abs(_styledForHeight - safeHeight) < 2f)
+            var percent = Mathf.Clamp(_settings != null ? _settings.textScale : 100, 80, 150);
+            var resized = _skin == null || Mathf.Abs(_styledForHeight - safeHeight) >= 2f;
+            if (_skin == null)
             {
-                GUI.skin.font = _uiFont;
-                return;
+                _skin = new PcSkin();
             }
-
-            if (_solidWhite == null)
-            {
-                _solidWhite = NewSolidTexture(Color.white);
-                _buttonNormal = NewRoundedTexture(new Color(0.015f, 0.015f, 0.018f, 0.98f), Color.white);
-                _buttonHover = NewRoundedTexture(new Color(0.55f, 0.015f, 0.015f, 0.98f), Color.white);
-                _buttonActive = NewRoundedTexture(new Color(0.85f, 0.025f, 0.015f, 0.98f), Color.white);
-                _roundedPanel = NewRoundedTexture(Color.white, new Color(1f, 1f, 1f, 0.7f));
-                _sliderTrack = NewRoundedTexture(new Color(0.015f, 0.015f, 0.018f, 1f), Color.white);
-                _sliderFill = NewRoundedTexture(new Color(0.8f, 0.025f, 0.015f, 1f), Color.white);
-                _sliderThumb = NewRoundedTexture(new Color(0.92f, 0.03f, 0.02f, 1f), Color.white);
-                _sectionHeader = NewSectionHeaderTexture();
-                _transparent = NewSolidTexture(Color.clear);
-            }
-            if (_uiFont == null)
+            if (resized && _uiFont == null)
             {
                 _uiFont = CreateCjkFont();
             }
             GUI.skin.font = _uiFont;
 
-            var textScale = Mathf.Clamp(_settings != null ? _settings.textScale : 100, 80, 150) / 100f;
-            _titleStyle = MakeStyle(FontPixels(0.043f, 34, 72) * textScale,
-                TextAnchor.MiddleCenter, FontStyle.Bold, Color.white);
-            _speakerStyle = MakeStyle(FontPixels(0.029f, 25, 47) * textScale,
-                TextAnchor.MiddleLeft, FontStyle.Bold, new Color(1f, 0.18f, 0.12f));
-            _speakerStyle.richText = true;
-            _dialogueStyle = MakeStyle(FontPixels(0.032f, 29, 54) * textScale,
-                TextAnchor.UpperLeft, FontStyle.Normal, Color.white);
-            _dialogueStyle.wordWrap = true;
-            _dialogueStyle.richText = true;
-            _historyStyle = new GUIStyle(_dialogueStyle)
+            // Story typography can change while the settings slider is being dragged.
+            // Keep all menu styles and texture instances stable during those changes.
+            if (resized)
             {
-                richText = true
-            };
-            _statusStyle = MakeStyle(FontPixels(0.021f, 19, 35) * textScale,
+                _creditsTitleStyle = MakeStyle(1, TextAnchor.MiddleCenter, FontStyle.Bold, Color.white);
+                _speakerStyle = MakeStyle(1, TextAnchor.MiddleLeft, FontStyle.Bold,
+                    new Color(1f, 0.18f, 0.12f));
+                _speakerStyle.richText = true;
+                _dialogueStyle = MakeStyle(1, TextAnchor.UpperLeft, FontStyle.Normal, Color.white);
+                _dialogueStyle.wordWrap = true;
+                _dialogueStyle.richText = true;
+                _historyStyle = new GUIStyle(_dialogueStyle);
+            }
+            if (resized || percent != _styledTextPercent)
+            {
+                var factor = percent / 100f;
+                _creditsTitleStyle.fontSize = Mathf.RoundToInt(FontPixels(0.043f, 34, 72) * factor);
+                _speakerStyle.fontSize = Mathf.RoundToInt(FontPixels(0.029f, 25, 47) * factor);
+                _dialogueStyle.fontSize = Mathf.RoundToInt(FontPixels(0.032f, 29, 54) * factor);
+                _historyStyle.fontSize = _dialogueStyle.fontSize;
+                _styledTextPercent = percent;
+            }
+            if (!resized) return;
+
+            _menuBodyStyle = MakeStyle(FontPixels(0.027f, 20, 44),
+                TextAnchor.UpperLeft, FontStyle.Normal, Color.white);
+            _menuBodyStyle.wordWrap = true;
+            _menuAccentStyle = MakeStyle(FontPixels(0.025f, 18, 41),
+                TextAnchor.MiddleLeft, FontStyle.Bold, new Color(1f, 0.86f, 0.82f));
+            _statusStyle = MakeStyle(FontPixels(0.021f, 19, 35),
                 TextAnchor.UpperLeft, FontStyle.Normal, new Color(0.92f, 0.92f, 0.92f));
             _statusStyle.wordWrap = true;
-            _saveSummaryStyle = MakeStyle(FontPixels(0.015f, 13, 24) * textScale,
+            _saveSummaryStyle = MakeStyle(FontPixels(0.015f, 13, 24),
                 TextAnchor.UpperLeft, FontStyle.Normal, new Color(0.92f, 0.92f, 0.92f));
             _saveSummaryStyle.wordWrap = true;
-            _tipCardStyle = MakeStyle(FontPixels(0.015f, 13, 23) * textScale,
+            _tipCardStyle = MakeStyle(FontPixels(0.015f, 13, 23),
                 TextAnchor.MiddleCenter, FontStyle.Bold, Color.white);
             _tipCardStyle.wordWrap = true;
-            _panelTitleStyle = MakeStyle(FontPixels(0.026f, 23, 43) * textScale,
+            _panelTitleStyle = MakeStyle(FontPixels(0.026f, 23, 43),
                 TextAnchor.MiddleCenter, FontStyle.Bold, Color.white);
-            _sectionHeaderStyle = MakeStyle(FontPixels(0.027f, 24, 44) * textScale,
+            _sectionHeaderStyle = MakeStyle(FontPixels(0.027f, 24, 44),
                 TextAnchor.MiddleLeft, FontStyle.Bold, Color.white);
-            _toastStyle = MakeStyle(FontPixels(0.021f, 18, 32) * textScale,
+            _toastStyle = MakeStyle(FontPixels(0.021f, 18, 32),
                 TextAnchor.MiddleCenter, FontStyle.Bold, Color.white);
             _toastStyle.wordWrap = false;
-            _portTitleStyle = MakeStyle(FontPixels(0.026f, 23, 42) * textScale,
+            _portTitleStyle = MakeStyle(FontPixels(0.026f, 23, 42),
                 TextAnchor.MiddleCenter, FontStyle.Bold, Color.white);
-            _portSubtitleStyle = MakeStyle(FontPixels(0.017f, 16, 28) * textScale,
+            _portSubtitleStyle = MakeStyle(FontPixels(0.017f, 16, 28),
                 TextAnchor.MiddleCenter, FontStyle.Normal, new Color(0.96f, 0.96f, 0.96f));
             _importTitleStyle = MakeStyle(FontPixels(0.034f, 27, 54),
                 TextAnchor.MiddleLeft, FontStyle.Bold, Color.white);
@@ -3421,24 +3438,28 @@ namespace Higurashi.IOS.Runtime
                 alignment = TextAnchor.MiddleRight
             };
 
-            _pcButtonStyle = MakeButtonStyle(FontPixels(0.029f, 26, 48) * textScale);
-            _pcSmallButtonStyle = MakeButtonStyle(FontPixels(0.020f, 18, 34) * textScale);
-            _slotStyle = new GUIStyle(GUI.skin.box)
+            _pcButtonStyle = MakeButtonStyle(FontPixels(0.029f, 26, 48));
+            _pcSmallButtonStyle = MakeButtonStyle(FontPixels(0.020f, 18, 34));
+            _menuButtonStyle = new GUIStyle(_pcButtonStyle)
             {
-                normal = { background = _buttonNormal },
-                border = new RectOffset(18, 18, 18, 18),
-                padding = new RectOffset(10, 10, 8, 8)
+                alignment = TextAnchor.MiddleLeft,
+                padding = new RectOffset(0, 8, 0, 0)
             };
             _sliderStyle = new GUIStyle(GUI.skin.horizontalSlider)
             {
-                normal = { background = _transparent },
+                normal = { background = _skin.Transparent },
+                hover = { background = _skin.Transparent },
+                active = { background = _skin.Transparent },
+                focused = { background = _skin.Transparent },
                 fixedHeight = 26f * UiScale
             };
             _sliderThumbStyle = new GUIStyle(GUI.skin.horizontalSliderThumb)
             {
-                normal = { background = _sliderThumb },
-                hover = { background = _sliderThumb },
-                active = { background = _sliderThumb },
+                normal = { background = _skin.Thumb },
+                hover = { background = _skin.Thumb },
+                active = { background = _skin.Thumb },
+                focused = { background = _skin.Thumb },
+                border = new RectOffset(6, 6, 6, 6),
                 fixedWidth = 28f * UiScale,
                 fixedHeight = 28f * UiScale
             };
@@ -3453,16 +3474,16 @@ namespace Higurashi.IOS.Runtime
                 fontSize = Mathf.RoundToInt(fontSize),
                 fontStyle = FontStyle.Bold,
                 alignment = TextAnchor.MiddleCenter,
-                border = new RectOffset(20, 20, 20, 20),
+                border = new RectOffset(15, 15, 15, 15),
                 padding = new RectOffset(12, 12, 5, 5)
             };
-            style.normal.background = _buttonNormal;
-            style.hover.background = _buttonHover;
-            style.active.background = _buttonActive;
-            style.focused.background = _buttonHover;
+            style.normal.background = _skin.Button;
+            style.hover.background = _skin.Hover;
+            style.active.background = _skin.Pressed;
+            style.focused.background = _skin.Hover;
             style.normal.textColor = Color.white;
             style.hover.textColor = Color.white;
-            style.active.textColor = Color.white;
+            style.active.textColor = Color.black;
             style.focused.textColor = Color.white;
             return style;
         }
@@ -3482,64 +3503,6 @@ namespace Higurashi.IOS.Runtime
                 Debug.LogWarning("Unable to create a CJK system font: " + exception.Message);
                 return GUI.skin.font;
             }
-        }
-
-        private static Texture2D NewSolidTexture(Color color)
-        {
-            var texture = new Texture2D(1, 1, TextureFormat.RGBA32, false);
-            texture.SetPixel(0, 0, color);
-            texture.Apply();
-            return texture;
-        }
-
-        private static Texture2D NewSectionHeaderTexture()
-        {
-            const int width = 256;
-            const int height = 32;
-            var texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
-            texture.wrapMode = TextureWrapMode.Clamp;
-            var pixels = new Color[width * height];
-            for (var y = 0; y < height; y++)
-            {
-                for (var x = 0; x < width; x++)
-                {
-                    var t = x / (width - 1f);
-                    var fade = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.42f, 1f, t));
-                    pixels[y * width + x] = Color.Lerp(
-                        new Color(0.84f, 0.025f, 0.015f, 0.96f),
-                        new Color(0.015f, 0.008f, 0.01f, 0.96f), fade);
-                }
-            }
-            texture.SetPixels(pixels);
-            texture.Apply();
-            return texture;
-        }
-
-        private static Texture2D NewRoundedTexture(Color fill, Color border)
-        {
-            const int size = 64;
-            const float radius = 15f;
-            const float borderWidth = 2.5f;
-            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
-            texture.wrapMode = TextureWrapMode.Clamp;
-            var pixels = new Color[size * size];
-            for (var y = 0; y < size; y++)
-            {
-                for (var x = 0; x < size; x++)
-                {
-                    var dx = Mathf.Max(radius - x, 0f, x - (size - 1f - radius));
-                    var dy = Mathf.Max(radius - y, 0f, y - (size - 1f - radius));
-                    var distance = Mathf.Sqrt(dx * dx + dy * dy);
-                    var outsideAlpha = Mathf.Clamp01(radius + 0.5f - distance);
-                    var borderBlend = Mathf.Clamp01(distance - (radius - borderWidth));
-                    var color = Color.Lerp(fill, border, borderBlend);
-                    color.a *= outsideAlpha;
-                    pixels[y * size + x] = color;
-                }
-            }
-            texture.SetPixels(pixels);
-            texture.Apply();
-            return texture;
         }
 
         private float FontPixels(float heightFraction, int minimum, int maximum)

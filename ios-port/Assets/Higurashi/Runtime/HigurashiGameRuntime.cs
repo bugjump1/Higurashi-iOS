@@ -170,9 +170,8 @@ namespace Higurashi.IOS.Runtime
         private bool _historyAutoScrollPending;
         private GUIStyle _dialogueStyle;
         private GUIStyle _speakerStyle;
-        private GUIStyle _titleStyle;
+        private GUIStyle _creditsTitleStyle;
         private GUIStyle _statusStyle;
-        private Texture2D _solidWhite;
 
         private string TipsMenuUnlockedKey => TipsMenuUnlockedKeyPrefix +
             HigurashiActiveChapter.Profile.EpisodeNumber.ToString("00");
@@ -348,6 +347,7 @@ namespace Higurashi.IOS.Runtime
         }
         private void OnDestroy()
         {
+            _skin?.Dispose();
             if (_touchInput != null)
             {
                 _touchInput.ActionRaised -= HandleInput;
