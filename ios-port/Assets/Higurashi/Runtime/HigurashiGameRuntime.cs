@@ -601,6 +601,7 @@ namespace Higurashi.IOS.Runtime
             _chapterJumpScroll = Vector2.zero;
             _messageTop = 0f;
             _defaultAdvFilter = null;
+            _fragmentOverviewBackdrop = null;
             _portCreditTapCount = 0;
             _portCreditTapDeadline = 0f;
             CloseAllModals();
@@ -2650,12 +2651,12 @@ namespace Higurashi.IOS.Runtime
             CaptureDialogueCheckpoint();
         }
 
-        private void AutoSaveFragmentProgress(string reason)
+        private bool AutoSaveFragmentProgress(string reason)
         {
             if (_runtime == null || _host == null ||
                 HigurashiActiveChapter.Profile.EpisodeNumber != 8)
             {
-                return;
+                return false;
             }
 
             var surface = CurrentSaveSurface();
@@ -2664,7 +2665,7 @@ namespace Higurashi.IOS.Runtime
                 surface != SaveSurface.FragmentReading &&
                 surface != SaveSurface.Story)
             {
-                return;
+                return false;
             }
 
             HigurashiDiagnosticLog.Info("AutoSave",
@@ -2674,6 +2675,7 @@ namespace Higurashi.IOS.Runtime
             {
                 ShowToast(SaveFlowPolicy.SaveResultToast(result, "碎片进度已自动保存"));
             }
+            return SaveFlowPolicy.IsPrimaryPersisted(result);
         }
 
         private void StartSelectedFragment()

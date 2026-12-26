@@ -16,6 +16,27 @@ namespace Higurashi.IOS.Runtime
 
         internal readonly Texture2D TitleHighlight, GuideLine, GuideDiamond, OptionRow;
 
+        // Generated on the first visit to EP08's fragment browser only.
+        private Texture2D _fragmentButton, _fragmentGlow, _fragmentPrevious, _fragmentNext;
+        internal Texture2D FragmentButton => _fragmentButton ?? (_fragmentButton =
+            Rounded(128, 48, 14, 2, Rgb(0xcbbada), t => Rgb(0x211230, .94f)));
+        internal Texture2D FragmentGlow => _fragmentGlow ?? (_fragmentGlow =
+            Rounded(128, 48, 14, 2, Rgb(0xffeeff),
+                t => Color.Lerp(Rgb(0x934fc1), Rgb(0x3c2154), Mathf.Abs(t * 2f - 1f))));
+        internal Texture2D FragmentPrevious => _fragmentPrevious ?? (_fragmentPrevious = Arrow(-1));
+        internal Texture2D FragmentNext => _fragmentNext ?? (_fragmentNext = Arrow(1));
+
+        private Texture2D Arrow(int direction)
+        {
+            return Paint(78, 84, (x, y) =>
+            {
+                var dy = Mathf.Abs(y - 41.5f);
+                var edge = Mathf.Abs((x - 38.5f) * direction + dy * .83f - 12f);
+                var alpha = Mathf.Clamp01(31f - dy);
+                return edge < 5f ? Rgb(0xf9eaff, alpha) : Rgb(0xad68e5, alpha * Mathf.Clamp01((13f - edge) / 10f));
+            });
+        }
+
         public PcSkin()
         {
             White = Paint(1, 1, (x, y) => Color.white);

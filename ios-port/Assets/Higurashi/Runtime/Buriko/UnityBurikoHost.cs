@@ -2032,12 +2032,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             return _fragmentCatalog.ArePrerequisitesMet(entry, memory);
         }
 
-        internal string FragmentPrerequisiteSummary(
-            HigurashiFragmentDefinition entry,
-            BurikoMemory memory)
-        {
-            return _fragmentCatalog.BuildPrerequisiteSummary(entry, memory);
-        }
+        internal HigurashiFragmentDefinition GetFragmentById(int id) => _fragmentCatalog.Find(id);
 
         public bool SelectFragment(int id, BurikoMemory memory)
         {
@@ -5928,32 +5923,6 @@ namespace Higurashi.IOS.Runtime.Buriko
                     : HigurashiFragmentViewState.Broken;
             }
             return HigurashiFragmentViewState.Unviewed;
-        }
-
-        public string BuildPrerequisiteSummary(HigurashiFragmentDefinition entry, BurikoMemory memory)
-        {
-            if (entry == null)
-            {
-                return string.Empty;
-            }
-            if (entry.Prereqs.Length == 0)
-            {
-                return "无需前置条件。";
-            }
-
-            var lines = new List<string>();
-            for (var i = 0; i < entry.Prereqs.Length; i++)
-            {
-                var prerequisiteId = entry.Prereqs[i];
-                var prerequisite = Find(prerequisiteId);
-                var title = prerequisite == null || string.IsNullOrEmpty(prerequisite.Title)
-                    ? "碎片 " + prerequisiteId.ToString("00")
-                    : prerequisite.Title;
-                var met = memory != null &&
-                          memory.GetLocalFlag(FragmentReadFlag(prerequisiteId)) != 0;
-                lines.Add((met ? "✓ " : "○ ") + title);
-            }
-            return string.Join("\n", lines.ToArray());
         }
 
         public static string FragmentReadFlag(int id)
