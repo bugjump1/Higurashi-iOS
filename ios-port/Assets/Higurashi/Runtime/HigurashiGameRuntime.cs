@@ -599,7 +599,8 @@ namespace Higurashi.IOS.Runtime
             _historyAutoScrollPending = false;
             _chapterJumpSections.Clear();
             _chapterJumpScroll = Vector2.zero;
-            _settingsScroll = Vector2.zero;
+            _messageTop = 0f;
+            _defaultAdvFilter = null;
             _portCreditTapCount = 0;
             _portCreditTapDeadline = 0f;
             CloseAllModals();

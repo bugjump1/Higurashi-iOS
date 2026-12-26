@@ -1206,8 +1206,11 @@ internal static class Program
         Equal("主机版", MobileOptionDisplayName.ArtSet("Console"));
         Equal("重制版", MobileOptionDisplayName.ArtSet("Remake"));
         Equal("原版", MobileOptionDisplayName.ArtSet("Original"));
-        Equal("新版 BGM/SE", MobileOptionDisplayName.AudioSet("New BGM/SE"));
-        Equal("GIN 版 BGM/SE", MobileOptionDisplayName.AudioSet("GIN's BGM/SE"));
+        Equal("新版", MobileOptionDisplayName.AudioSet("New BGM/SE"));
+        Equal("原版改编", MobileOptionDisplayName.AudioSet("GIN's BGM/SE"));
+        Equal("伊塔洛版", MobileOptionDisplayName.AudioSet("Italo BGM/SE"));
+        Equal("原版", MobileOptionDisplayName.AudioSet("Original BGM/SE"));
+        Equal("自定义", MobileOptionDisplayName.ArtSet("Custom"));
         Equal("自定义", MobileOptionDisplayName.ArtSet("自定义"));
     }
 

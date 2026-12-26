@@ -53,7 +53,6 @@ namespace Higurashi.IOS.Runtime
         private bool _chapterJumpVisible;
         private readonly List<string> _chapterJumpSections = new List<string>();
         private Vector2 _chapterJumpScroll;
-        private Vector2 _settingsScroll;
         private readonly ChapterCompletionAutoSaveTracker _tipsChapterAutoSaveTracker =
             new ChapterCompletionAutoSaveTracker();
         private int _portCreditTapCount;
@@ -180,7 +179,7 @@ namespace Higurashi.IOS.Runtime
                 }
                 else if (_settingsVisible)
                 {
-                    DrawSettings(GetGuiSafeArea());
+                    DrawSettings();
                 }
                 else if (_helpVisible)
                 {
@@ -1557,66 +1556,6 @@ namespace Higurashi.IOS.Runtime
             }
         }
 
-        private void DrawMessageWindow()
-        {
-            var content = GetContentRect();
-            content.position += _host.WindowPresentationOffset * (content.height / 480f);
-            var scale = UiScale;
-            var windowFade = _host.WindowOpacity;
-            var toolbarReserve = Mathf.Min(content.width * 0.18f, 250f * scale);
-            var dialogueWidth = content.width - 56f * scale - toolbarReserve;
-            // CalcHeight 必须与最终填充层使用同一份归一化文本与标签语义。
-            var layoutText = NormalizeSizeTagsForDraw(
-                _host.Dialogue + (_host.IsDialogueRevealComplete ? "　▼" : string.Empty),
-                _dialogueStyle);
-            var speakerHeight = string.IsNullOrEmpty(_host.Speaker) ? 0f : 39f * scale;
-            var dialogueHeight = _dialogueStyle.CalcHeight(new GUIContent(layoutText), dialogueWidth);
-            var minimumHeight = Mathf.Max(content.height * 0.18f, 132f * scale);
-            // Long PC text boxes can contain several appended lines. Let the
-            // window grow before clipping instead of cutting the last line.
-            var maximumHeight = Mathf.Max(minimumHeight, content.height * 0.48f);
-            var height = Mathf.Clamp(speakerHeight + dialogueHeight + 26f * scale,
-                minimumHeight, maximumHeight);
-            var rect = new Rect(content.x, content.yMax - height, content.width, height);
-            var opacity = Mathf.Clamp01(_settings.windowOpacity / 100f);
-            if (_host.WindowBackgroundTexture != null)
-            {
-                var previous = GUI.color;
-                GUI.color = new Color(1f, 1f, 1f, opacity * windowFade);
-                GUI.DrawTexture(rect, _host.WindowBackgroundTexture, ScaleMode.StretchToFill, true);
-                GUI.color = previous;
-            }
-            else
-            {
-                FillRect(rect, new Color(0.005f, 0.005f, 0.008f,
-                    Mathf.Lerp(0.30f, 0.76f, opacity) * windowFade));
-            }
-            FillRect(new Rect(rect.x, rect.y, rect.width, Mathf.Max(1f, scale)),
-                new Color(1f, 1f, 1f, 0.34f * windowFade));
-
-            var left = rect.x + 24f * scale;
-            var top = rect.y + 10f * scale;
-            var previousGuiColor = GUI.color;
-            GUI.color = new Color(previousGuiColor.r, previousGuiColor.g,
-                previousGuiColor.b, previousGuiColor.a * windowFade);
-            if (!string.IsNullOrEmpty(_host.Speaker))
-            {
-                DrawDialogueLabel(new Rect(left, top, dialogueWidth, 40f * scale),
-                    NormalizeSizeTagsForDraw(_host.Speaker, _speakerStyle), _speakerStyle, true);
-                top += 39f * scale;
-            }
-            var previousDialogueColor = _dialogueStyle.normal.textColor;
-            _dialogueStyle.normal.textColor = _host.DialogueColor;
-            DrawDialogueLabel(
-                new Rect(left, top, dialogueWidth, rect.yMax - top - 14f * scale),
-                NormalizeSizeTagsForDraw(
-                    _host.VisibleDialogue + (_host.IsDialogueRevealComplete ? "　▼" : string.Empty),
-                    _dialogueStyle),
-                _dialogueStyle, true);
-            _dialogueStyle.normal.textColor = previousDialogueColor;
-            GUI.color = previousGuiColor;
-        }
-
         private void DrawCinematicDialogue()
         {
             var content = GetContentRect();
@@ -1777,415 +1716,6 @@ namespace Higurashi.IOS.Runtime
             _portCreditTapDeadline = 0f;
             UnlockNextChapterFromPortCredit();
             SuppressInput();
-        }
-
-        private void DrawGameplayControls()
-        {
-            if (!_host.GameplayUiVisible || (!_host.SavingEnabled && !_host.TipReading) ||
-                !_host.InterfaceEnabled ||
-                IsModalVisible || _host.ChoiceVisible ||
-                _host.CreditsVisible || _host.ChapterPreviewVisible || _host.HistoryVisible)
-            {
-                return;
-            }
-
-            var suppressForFastStop = _touchInput != null && _touchInput.SuppressUiForFastStop;
-            var safe = GetGuiSafeArea();
-            var scale = UiScale;
-            var railWidth = 98f * scale;
-            var buttonHeight = 44f * scale;
-            var x = safe.xMax - railWidth - 12f * scale;
-            var y = safe.y + safe.height * 0.52f;
-            if (HudButton(new Rect(x, y, railWidth, buttonHeight), _autoMode ? "自动中" : "自动", suppressForFastStop))
-            {
-                ToggleAutoMode();
-                SuppressInput();
-            }
-            y += buttonHeight + 7f * scale;
-            if (HudButton(new Rect(x, y, railWidth, buttonHeight),
-                    _fastTraversal.IsActive ? "停止" : "快进", suppressForFastStop))
-            {
-                if (_fastTraversal.IsActive)
-                {
-                    _autoPlayback.ToggleHudFastForward(_fastTraversal);
-                }
-                else if (ScriptInputValidityPolicy.CanStartFastForward(
-                             _runtime.CanInput, _runtime.CanSkip, _host.EndrollVisible))
-                {
-                    if (_autoPlayback.ToggleHudFastForward(_fastTraversal))
-                    {
-                        _host.StopVoices();
-                        _host.HistoryVisible = false;
-                        SyncTouchInputTraversalState();
-                        if (_touchInput != null)
-                        {
-                            _touchInput.NotifyExternalFastTraversalStarted();
-                        }
-                    }
-                }
-                else
-                {
-                    HigurashiDiagnosticLog.Info("Input",
-                        "Blocked HUD fast-forward canInput=" + _runtime.CanInput +
-                        " canSkip=" + _runtime.CanSkip + " " + RuntimeLocation());
-                }
-                SuppressInput();
-            }
-            y += buttonHeight + 7f * scale;
-            if (HudButton(new Rect(x, y, railWidth, buttonHeight), "记录", suppressForFastStop))
-            {
-                _autoPlayback.StopAll(_fastTraversal);
-                _host.HistoryVisible = !_host.HistoryVisible;
-                if (_host.HistoryVisible)
-                {
-                    _historyAutoScrollPending = true;
-                }
-                SuppressInput();
-            }
-            y += buttonHeight + 7f * scale;
-            if (HudButton(new Rect(x, y, railWidth, buttonHeight), "菜单", suppressForFastStop))
-            {
-                _systemMenuVisible = true;
-                _autoPlayback.StopFastTraversal(_fastTraversal);
-                _autoPlayback.OnOverlayOrPauseSuspended();
-                SuppressInput();
-            }
-
-            if (_host.SavingEnabled)
-            {
-                var quickWidth = 150f * scale;
-                var quickY = safe.yMax - 43f * scale;
-                if (HudButton(new Rect(safe.xMax - quickWidth * 2f - 22f * scale, quickY,
-                        quickWidth, 35f * scale), "快速保存", suppressForFastStop))
-                {
-                    SaveQuickGame();
-                    SuppressInput();
-                }
-                if (HudButton(new Rect(safe.xMax - quickWidth - 12f * scale, quickY,
-                        quickWidth, 35f * scale), "快速读取", suppressForFastStop))
-                {
-                    LoadLatestQuickGame();
-                    SuppressInput();
-                }
-            }
-        }
-
-        private bool HudButton(Rect rect, string text, bool suppressForFastStop)
-        {
-            return PcButton(rect, text, true) && !suppressForFastStop;
-        }
-
-        private void DrawSaveLoadScreen()
-        {
-            var safe = GetGuiSafeArea();
-            DrawModalShade(safe);
-            var scale = UiScale;
-            var panel = new Rect(safe.x + safe.width * 0.06f, safe.y + safe.height * 0.04f,
-                safe.width * 0.88f, safe.height * 0.92f);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "保存与载入");
-
-            var margin = 24f * scale;
-            var gap = 12f * scale;
-            var gridTop = panel.y + 68f * scale;
-            var footer = 164f * scale;
-            var cellWidth = (panel.width - margin * 2f - gap) * 0.5f;
-            var cellHeight = (panel.yMax - footer - gridTop - gap * 4f) / 5f;
-            for (var slot = 1; slot <= 10; slot++)
-            {
-                var column = (slot - 1) % 2;
-                var row = (slot - 1) / 2;
-                var rect = new Rect(panel.x + margin + column * (cellWidth + gap),
-                    gridTop + row * (cellHeight + gap), cellWidth, cellHeight);
-                DrawSaveSlot(slot, rect);
-            }
-
-            DrawSpecialSaveRow(panel, panel.yMax - 146f * scale, "快速存档", 101);
-            DrawSpecialSaveRow(panel, panel.yMax - 100f * scale, "自动存档", 201);
-
-            if (PcButton(new Rect(panel.center.x - 145f * scale, panel.yMax - 48f * scale,
-                    290f * scale, 38f * scale), "关闭", true))
-            {
-                CloseAllModals();
-                SuppressInput();
-            }
-        }
-
-        private void DrawSpecialSaveRow(Rect panel, float y, string label, int firstSlot)
-        {
-            var scale = UiScale;
-            var margin = 24f * scale;
-            var labelWidth = 145f * scale;
-            var gap = 10f * scale;
-            GUI.Label(new Rect(panel.x + margin, y, labelWidth, 38f * scale), label, _menuAccentStyle);
-            var x = panel.x + margin + labelWidth;
-            var width = (panel.width - margin * 2f - labelWidth - gap * 2f) / 3f;
-            for (var index = 0; index < 3; index++)
-            {
-                var slot = firstSlot + index;
-                var info = ReadSaveSlotInfo(slot);
-                var text = (index + 1).ToString("00", CultureInfo.InvariantCulture) + "　" +
-                           (info == null ? "— 无存档 —" : info.Timestamp.ToString("MM-dd HH:mm"));
-                using (new GuiEnabledScope(info != null))
-                {
-                    if (PcButton(new Rect(x + index * (width + gap), y, width, 38f * scale),
-                            text, true))
-                    {
-                        LoadGame(slot);
-                        SuppressInput();
-                    }
-                }
-            }
-        }
-
-        private void DrawSaveSlot(int slot, Rect rect)
-        {
-            var scale = UiScale;
-            var info = ReadSaveSlotInfo(slot);
-            GUI.DrawTexture(rect, info == null ? _skin.EmptySlot : _skin.Slot);
-            FillRect(new Rect(rect.x, rect.y, 4f * scale, rect.height), info == null
-                ? new Color(.46f, .31f, .31f) : new Color(.73f, .21f, .21f));
-            var canSave = CanSaveGame() && slot != LatestSaveSlot;
-            var buttonWidth = 82f * scale;
-            var buttonGap = 6f * scale;
-            var buttonCount = info == null ? (canSave ? 1 : 0) : (canSave ? 3 : 2);
-            var controlsWidth = buttonCount <= 0
-                ? 0f
-                : buttonCount * buttonWidth + (buttonCount - 1) * buttonGap;
-            var textX = rect.x + 14f * scale;
-            var textWidth = rect.width - 28f * scale - controlsWidth;
-            GUI.Label(new Rect(textX, rect.y + 7f * scale, textWidth, 29f * scale),
-                slot == LatestSaveSlot
-                    ? "最新保存"
-                    : "文件 " + (slot - 1).ToString("00", CultureInfo.InvariantCulture),
-                _menuAccentStyle);
-            GUI.Label(new Rect(textX, rect.y + 29f * scale, textWidth, rect.height - 31f * scale),
-                info == null
-                    ? "— 空存档 —"
-                    : info.Timestamp.ToString("MM-dd HH:mm") + "  " +
-                      (IsKnownLegacyTipsBrowserSave(info) ||
-                       IsKnownInvalidControlFlowSave(info)
-                          ? "检测到异常流程存档，载入时自动恢复"
-                          : info.Summary),
-                _saveSummaryStyle);
-
-            var buttonX = rect.xMax - controlsWidth - 10f * scale;
-            if (canSave && PcButton(new Rect(buttonX, rect.center.y - 19f * scale,
-                    buttonWidth, 38f * scale), info == null ? "保存" : "覆盖", true))
-            {
-                SaveGame(slot);
-                SuppressInput();
-            }
-            if (canSave)
-            {
-                buttonX += buttonWidth + buttonGap;
-            }
-            if (info != null && PcButton(new Rect(buttonX, rect.center.y - 19f * scale,
-                    buttonWidth, 38f * scale), "载入", true))
-            {
-                LoadGame(slot);
-                SuppressInput();
-            }
-            if (info != null)
-            {
-                buttonX += buttonWidth + buttonGap;
-            }
-            if (info != null && PcButton(new Rect(buttonX, rect.center.y - 19f * scale,
-                    buttonWidth, 38f * scale),
-                    _deleteConfirmSlot == slot ? "确认" : "删除", true))
-            {
-                if (_deleteConfirmSlot == slot)
-                {
-                    try
-                    {
-                        DeleteSaveSlot(slot);
-                        HigurashiDiagnosticLog.Info("Save",
-                            "Deleted slot=" + slot + " kind=" + SaveKind(slot));
-                        ShowToast(slot == LatestSaveSlot
-                            ? "已删除最新保存"
-                            : "已删除文件 " + (slot - 1).ToString("00", CultureInfo.InvariantCulture));
-                    }
-                    catch (Exception exception)
-                    {
-                        Debug.LogWarning("Unable to delete save: " + exception.Message);
-                        HigurashiDiagnosticLog.Warning("Save",
-                            "Delete failed slot=" + slot + " " + exception.Message);
-                        ShowToast("删除失败");
-                    }
-                    _deleteConfirmSlot = -1;
-                }
-                else
-                {
-                    _deleteConfirmSlot = slot;
-                }
-                SuppressInput();
-            }
-        }
-
-        private void DrawSettings(Rect safe)
-        {
-            DrawModalShade(safe);
-            var scale = UiScale;
-            var panel = new Rect(safe.x + safe.width * 0.12f, safe.y + safe.height * 0.06f,
-                safe.width * 0.76f, safe.height * 0.88f);
-            DrawPcModalPanel(panel);
-            DrawSectionHeader(panel, "系统设置");
-
-            var innerX = panel.x + 34f * scale;
-            var innerWidth = panel.width - 68f * scale;
-            var columnGap = 24f * scale;
-            var width = (innerWidth - columnGap) * 0.5f;
-            var buttonHeight = Mathf.Max(44f, 45f * scale);
-            var contentTop = panel.y + 76f * scale;
-            var contentBottom = panel.yMax - 66f * scale;
-            var viewport = new Rect(innerX, contentTop, innerWidth,
-                Mathf.Max(80f * scale, contentBottom - contentTop));
-            var leftButtonCount = 7 + (SupportsChapterChoiceMode() ? 1 : 0);
-            var leftContentHeight = leftButtonCount * buttonHeight +
-                                    Mathf.Max(0, leftButtonCount - 1) * 9f * scale;
-            var rightContentHeight = 6f * 66f * scale;
-            var contentHeight = Mathf.Max(viewport.height,
-                Mathf.Max(leftContentHeight, rightContentHeight) + 8f * scale);
-            var content = new Rect(0f, 0f,
-                Mathf.Max(1f, viewport.width - 18f * scale), contentHeight);
-            _settingsScroll = GUI.BeginScrollView(viewport, _settingsScroll, content);
-
-            var x = 0f;
-            var y = 0f;
-            var preset = VisualStylePolicy.PresetFor(
-                _settings.spriteStyleIndex, _settings.backgroundStyleIndex);
-            var presetName = preset < 0
-                ? "自定义"
-                : MobileOptionDisplayName.ArtSet(
-                    preset == VisualStylePolicy.ConsolePreset ? "Console" :
-                    preset == VisualStylePolicy.RemakePreset ? "Remake" : "Original");
-            if (FittedPcButton(new Rect(x, y, width, buttonHeight),
-                    "风格预设：" + presetName, 13))
-            {
-                var nextPreset = preset < 0 ? VisualStylePolicy.ConsolePreset :
-                    (preset + 1) % 3;
-                VisualStylePolicy.ApplyPreset(_settings, nextPreset);
-                _host.ApplySettings(_runtime.Memory);
-                SaveSettings();
-            }
-            y += buttonHeight + 9f * scale;
-
-            var spriteName = _host.SpriteSets.Count == 0
-                ? "主机版"
-                : MobileOptionDisplayName.ArtSet(_host.SpriteSets[
-                    Mathf.Clamp(_settings.spriteStyleIndex, 0, _host.SpriteSets.Count - 1)]
-                    .DisplayName);
-            if (FittedPcButton(new Rect(x, y, width, buttonHeight),
-                    "立绘风格：" + spriteName, 13,
-                    "立绘风格\n" + spriteName))
-            {
-                _settings.spriteStyleIndex = Next(_settings.spriteStyleIndex,
-                    _host.SpriteSets.Count);
-                _settings.artSetIndex = _settings.spriteStyleIndex;
-                _host.ApplySettings(_runtime.Memory);
-                SaveSettings();
-            }
-            y += buttonHeight + 9f * scale;
-
-            var backgroundName = _settings.backgroundStyleIndex == 0
-                ? "主机版/重制版背景"
-                : "原版背景";
-            if (FittedPcButton(new Rect(x, y, width, buttonHeight),
-                    "背景风格：" + backgroundName, 13,
-                    "背景风格\n" + backgroundName))
-            {
-                _settings.backgroundStyleIndex = (_settings.backgroundStyleIndex + 1) % 2;
-                _host.ApplySettings(_runtime.Memory);
-                SaveSettings();
-            }
-            y += buttonHeight + 9f * scale;
-
-            var audioName = _host.AudioSets.Count == 0
-                ? "脚本默认"
-                : MobileOptionDisplayName.AudioSet(
-                    _host.AudioSets[Mathf.Clamp(_settings.audioPresetIndex, 0,
-                        _host.AudioSets.Count - 1)].DisplayName);
-            if (FittedPcButton(new Rect(x, y, width, buttonHeight), "BGM / SE：" + audioName, 11,
-                    "BGM / SE\n" + audioName))
-            {
-                _settings.audioPresetIndex = Next(_settings.audioPresetIndex, _host.AudioSets.Count);
-                _host.ApplySettings(_runtime.Memory);
-                SaveSettings();
-            }
-            y += buttonHeight + 9f * scale;
-            if (SupportsChapterChoiceMode())
-            {
-                if (FittedPcButton(new Rect(x, y, width, buttonHeight),
-                        "分支选项：" + ChoiceModeName(_settings.choiceMode), 13))
-                {
-                    _settings.choiceMode = NextChoiceMode(_settings.choiceMode);
-                    _host.ApplySettings(_runtime.Memory);
-                    SaveSettings();
-                }
-                y += buttonHeight + 9f * scale;
-            }
-            if (FittedPcButton(new Rect(x, y, width, buttonHeight),
-                    "口型同步（仅主机版立绘）：" + (_settings.lipSync ? "开" : "关"), 13))
-            {
-                _settings.lipSync = !_settings.lipSync;
-                _host.ApplySettings(_runtime.Memory);
-                SaveSettings();
-            }
-            y += buttonHeight + 9f * scale;
-            if (FittedPcButton(new Rect(x, y, width, buttonHeight),
-                    "自动保存：" + (_settings.autoSave ? "开" : "关"), 13))
-            {
-                _settings.autoSave = !_settings.autoSave;
-                SaveSettings();
-            }
-            y += buttonHeight + 9f * scale;
-            if (FittedPcButton(new Rect(x, y, width, buttonHeight), "导出系统日志", 13))
-            {
-                ExportDiagnosticLog();
-                SuppressInput();
-            }
-
-            x = width + columnGap;
-            y = 0f;
-            var previousBgmVolume = _settings.bgmVolume;
-            DrawSliderRow(x, ref y, width, "背景音乐音量", ref _settings.bgmVolume, 0, 100);
-            if (_settings.bgmVolume != previousBgmVolume)
-            {
-                _host.ApplyAudioSettings();
-            }
-            DrawSliderRow(x, ref y, width, "语音音量", ref _settings.voiceVolume, 0, 100);
-            DrawSliderRow(x, ref y, width, "文本框透明度", ref _settings.windowOpacity, 0, 100);
-            DrawSliderRow(x, ref y, width, "文字大小", ref _settings.textScale, 80, 150);
-            DrawSliderRow(x, ref y, width, "文本速度", ref _settings.textSpeed, 0, 100);
-            DrawSliderRow(x, ref y, width, "自动播放速度", ref _settings.autoSpeed, 0, 100);
-
-            GUI.EndScrollView();
-
-            if (PcButton(new Rect(innerX, panel.yMax - 56f * scale,
-                    innerWidth, 43f * scale), "保存并返回", true))
-            {
-                _host.ApplySettings(_runtime.Memory);
-                SaveSettings();
-                _settingsVisible = false;
-                SuppressInput();
-            }
-        }
-
-        private void DrawSliderRow(float x, ref float y, float width, string label,
-            ref int value, int minimum, int maximum)
-        {
-            var scale = UiScale;
-            GUI.Label(new Rect(x, y, width, 28f * scale), label + " " + value + "%", _statusStyle);
-            y += 28f * scale;
-            var sliderRect = new Rect(x, y, width, 26f * scale);
-            var trackRect = new Rect(x, y + 8f * scale, width, 10f * scale);
-            GUI.DrawTexture(trackRect, _skin.Track, ScaleMode.StretchToFill, true);
-            var normalized = Mathf.InverseLerp(minimum, maximum, value);
-            GUI.DrawTexture(new Rect(trackRect.x, trackRect.y, trackRect.width * normalized,
-                trackRect.height), _skin.Fill, ScaleMode.StretchToFill, true);
-            value = Mathf.RoundToInt(GUI.HorizontalSlider(sliderRect,
-                value, minimum, maximum, _sliderStyle, _sliderThumbStyle));
-            y += 38f * scale;
         }
 
         private void DrawChoices()
@@ -2813,39 +2343,17 @@ namespace Higurashi.IOS.Runtime
             {
                 return true;
             }
-            if (!_host.GameplayUiVisible || (!_host.SavingEnabled && !_host.TipReading) ||
-                !_host.InterfaceEnabled)
+            if (!GameplayControlsVisible)
             {
                 return false;
             }
-            var safe = GetGuiSafeArea();
-            var scale = UiScale;
-            var railWidth = 98f * scale;
-            var buttonHeight = 44f * scale;
-            var x = safe.xMax - railWidth - 12f * scale;
-            var y = safe.y + safe.height * 0.52f;
+            var layout = GetHudLayout();
             for (var i = 0; i < 4; i++)
             {
-                if (new Rect(x, y + i * (buttonHeight + 7f * scale),
-                        railWidth, buttonHeight).Contains(guiPoint))
-                {
-                    return true;
-                }
+                if (layout.Rail(i).Contains(guiPoint)) return true;
             }
-
-            if (_host.SavingEnabled)
-            {
-                var quickWidth = 150f * scale;
-                var quickY = safe.yMax - 43f * scale;
-                if (new Rect(safe.xMax - quickWidth * 2f - 22f * scale,
-                        quickY, quickWidth, 35f * scale).Contains(guiPoint) ||
-                    new Rect(safe.xMax - quickWidth - 12f * scale,
-                        quickY, quickWidth, 35f * scale).Contains(guiPoint))
-                {
-                    return true;
-                }
-            }
-            return false;
+            return _host.SavingEnabled &&
+                (layout.Quick(0).Contains(guiPoint) || layout.Quick(1).Contains(guiPoint));
         }
 
         private void CloseAllModals()
@@ -2884,6 +2392,18 @@ namespace Higurashi.IOS.Runtime
             var width = Mathf.Min(safe.width - 32f * scale, 760f * scale);
             var rect = new Rect(safe.center.x - width * 0.5f, safe.y + 22f * scale,
                 width, 46f * scale);
+            if (GameplayControlsVisible && _host.SavingEnabled)
+            {
+                var layout = GetHudLayout();
+                var quick = layout.Quick(0);
+                if (rect.xMax > quick.x && rect.yMax > quick.y)
+                {
+                    rect.y = quick.yMax + 4f * scale;
+                    var right = layout.Rail(0).x - 4f * scale;
+                    rect.width = Mathf.Min(rect.width, right - safe.x);
+                    rect.x = Mathf.Min(rect.x, right - rect.width);
+                }
+            }
             DrawPanel(rect, new Color(0.08f, 0f, 0f, 0.94f));
             GUI.Label(rect, _toast, _toastStyle);
         }
@@ -3151,6 +2671,7 @@ namespace Higurashi.IOS.Runtime
                 _dialogueStyle.wordWrap = true;
                 _dialogueStyle.richText = true;
                 _historyStyle = new GUIStyle(_dialogueStyle);
+                _advStyle = null;
             }
             if (resized || percent != _styledTextPercent)
             {
@@ -3230,6 +2751,7 @@ namespace Higurashi.IOS.Runtime
                 fixedHeight = 28f * UiScale
             };
             CreateMenuStyles();
+            CreateControlStyles();
             _styledForHeight = safeHeight;
         }
 
@@ -3329,9 +2851,9 @@ namespace Higurashi.IOS.Runtime
         {
             switch (mode)
             {
-                case MobileChoiceMode.AdditionalChoices: return "有分支选项";
-                case MobileChoiceMode.AdditionalChoicesWithAnswer: return "有分支选项（标记正确答案）";
-                default: return "无分支选项";
+                case MobileChoiceMode.AdditionalChoices: return "有分支";
+                case MobileChoiceMode.AdditionalChoicesWithAnswer: return "有分支・标记答案";
+                default: return "无分支";
             }
         }
 

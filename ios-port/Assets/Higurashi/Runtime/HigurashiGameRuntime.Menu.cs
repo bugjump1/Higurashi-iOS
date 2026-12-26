@@ -50,7 +50,7 @@ namespace Higurashi.IOS.Runtime
             }
             if (_settingsVisible)
             {
-                DrawSettings(safe);
+                DrawSettings();
                 return;
             }
             if (_saveLoadVisible)
