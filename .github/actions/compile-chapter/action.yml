@@ -30,9 +30,11 @@ runs:
         CHAPTER_NUMBER: ${{ inputs.chapter }}
       run: |
         set -euo pipefail
-        test -d project/Unity-iPhone.xcodeproj
+        echo "EP$CHAPTER_NUMBER: locating exported Xcode project"
+        project="$(python3 -B "$GITHUB_WORKSPACE/.github/scripts/ios_build.py" locate "$PWD/project")"
+        echo "EP$CHAPTER_NUMBER: using $project and $(dirname "$project")/Info.plist"
         xcodebuild \
-          -project "$PWD/project/Unity-iPhone.xcodeproj" \
+          -project "$project" \
           -scheme Unity-iPhone \
           -configuration Release \
           -sdk iphoneos \

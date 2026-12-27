@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,6 +22,109 @@ def write_ipa(directory, ep, build="42", version="1.2.3", bundle=None):
         archive.writestr("Payload/Chapter.app/Chapter", b"test fixture")
         archive.writestr("Payload/Chapter.app/Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
     return path
+
+
+def write_project(root, ep="02", **overrides):
+    project = Path(root) / "Unity-iPhone.xcodeproj"
+    project.mkdir(parents=True, exist_ok=True)
+    info = dict(CFBundleVersion="42", CFBundleShortVersionString="1.2.3",
+                CFBundleIdentifier=f"com.bugjump.higurashi.ep{ep}")
+    info.update(overrides)
+    (project.parent / "Info.plist").write_bytes(plistlib.dumps(info))
+    (project / "project.pbxproj").write_text("project")
+    return project
+
+
+def app_config(name, plist, bundle):
+    return f"""isa = XCBuildConfiguration;
+        buildSettings = {{
+            INFOPLIST_FILE = "{plist}";
+            PRODUCT_BUNDLE_IDENTIFIER = {bundle};
+        }};
+        name = {name};
+    """
+
+
+class ProjectLayoutTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "chapter with spaces"
+        self.root.mkdir()
+
+    def locate_cli(self):
+        return subprocess.run([sys.executable, "-B", ci.__file__, "locate", str(self.root)],
+                              capture_output=True, text=True)
+
+    def test_flat_project(self):
+        project = write_project(self.root)
+        self.assertEqual(ci.locate_project(self.root), project)
+
+    def test_run_119_nested_project_and_release_identifier(self):
+        for placeholder in ("$(PRODUCT_BUNDLE_IDENTIFIER)", "${PRODUCT_BUNDLE_IDENTIFIER}"):
+            with self.subTest(placeholder=placeholder):
+                project = write_project(self.root / "iOS", CFBundleIdentifier=placeholder)
+                (project / "project.pbxproj").write_text(
+                    app_config("Debug", "Info.plist", "debug.app") +
+                    app_config("Release", "Info.plist", '"com.bugjump.higurashi.ep02"') +
+                    app_config("Release", "UnityFramework/Info.plist", "com.unity3d.framework"))
+                result = self.locate_cli()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Path(result.stdout.strip()), project)
+                ci.verify_project(project, "com.bugjump.higurashi.ep02", "1.2.3", "42")
+                with self.assertRaisesRegex(ValueError, "CFBundleIdentifier"):
+                    ci.verify_project(project, "debug.app", "1.2.3", "42")
+
+    def test_wrapped_and_too_deep_layouts(self):
+        project = write_project(self.root / "export" / "iOS")
+        self.assertEqual(ci.locate_project(self.root), project)
+        with self.assertRaisesRegex(ValueError, "No Unity-iPhone"):
+            ci.locate_project(self.root.parent)
+
+    def test_no_project_diagnostic(self):
+        (self.root / "iOS").mkdir()
+        result = self.locate_cli()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("iOS", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_plist_must_be_next_to_project(self):
+        write_project(self.root / "iOS")
+        (self.root / "iOS/Info.plist").rename(self.root / "Info.plist")
+        with self.assertRaisesRegex(ValueError, "Info.plist"):
+            ci.locate_project(self.root)
+
+    def test_missing_or_empty_project_file(self):
+        pbx = write_project(self.root / "iOS") / "project.pbxproj"
+        pbx.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "project.pbxproj"):
+            ci.locate_project(self.root)
+        pbx.unlink()
+        with self.assertRaisesRegex(ValueError, "project.pbxproj"):
+            ci.locate_project(self.root)
+
+    def test_ambiguous_projects_are_rejected(self):
+        write_project(self.root)
+        write_project(self.root / "iOS")
+        with self.assertRaisesRegex(ValueError, "Multiple Unity-iPhone"):
+            ci.locate_project(self.root)
+
+    def test_missing_or_ambiguous_app_configurations_are_rejected(self):
+        project = write_project(self.root / "iOS", CFBundleIdentifier="$(PRODUCT_BUNDLE_IDENTIFIER)")
+        for count in (0, 2):
+            (project / "project.pbxproj").write_text(
+                app_config("Debug", "Info.plist", "debug.app") +
+                app_config("Release", "Info.plist", "custom.app") * count)
+            with self.assertRaisesRegex(ValueError, "unique app Release"):
+                ci.verify_project(project, "custom.app", "1.2.3", "42")
+
+    def test_mismatched_nested_metadata(self):
+        project = write_project(self.root / "iOS")
+        for bundle, version, build in [("other.app", "1.2.3", "42"),
+                                       ("com.bugjump.higurashi.ep02", "1.2.4", "42"),
+                                       ("com.bugjump.higurashi.ep02", "1.2.3", "43")]:
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                ci.verify_project(project, bundle, version, build)
 
 
 class BuildTests(unittest.TestCase):
@@ -137,15 +241,29 @@ class BuildTests(unittest.TestCase):
             if cmd[3] == "944":
                 write_ipa(root, "02", build="999")
             else:
-                project = root / "Unity-iPhone.xcodeproj"
-                project.mkdir()
-                (project / "project.pbxproj").write_text("project")
-                (root / "Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": "42"}))
+                write_project(root)
         with patch.object(subprocess, "run", side_effect=download):
             ci.restore(dict(self.env, CHAPTER_NUMBER="02", IPA_RUN="944", PROJECT_RUN="943"))
         self.assertEqual(self.outputs["kind"], "XcodeProject")
         self.assertTrue(Path("build/iOS/Unity-iPhone.xcodeproj/project.pbxproj").exists())
         self.assertFalse(Path("restored").exists())
+
+    def test_nested_restore_is_locatable_after_upload(self):
+        def download(cmd, **kwargs):
+            write_project(Path(cmd[-1]) / "iOS")
+        with patch.object(subprocess, "run", side_effect=download):
+            ci.restore(dict(self.env, CHAPTER_NUMBER="02", IPA_RUN="", PROJECT_RUN="943"))
+        self.assertEqual(self.outputs["kind"], "XcodeProject")
+        project = ci.locate_project(Path("build/iOS"))
+        self.assertEqual(project, Path("build/iOS/iOS/Unity-iPhone.xcodeproj").resolve())
+
+    def test_nested_metadata_mismatch_falls_back_to_unity(self):
+        def download(cmd, **kwargs):
+            write_project(Path(cmd[-1]) / "iOS", CFBundleVersion="41")
+        with patch.object(subprocess, "run", side_effect=download):
+            ci.restore(dict(self.env, CHAPTER_NUMBER="02", IPA_RUN="", PROJECT_RUN="943"))
+        self.assertEqual(self.outputs["kind"], "export")
+        self.assertFalse(Path("build/iOS").exists())
 
     def test_missing_download_or_bad_project_falls_back_to_unity(self):
         with patch.object(subprocess, "run", side_effect=[subprocess.CalledProcessError(1, "gh"), None]):

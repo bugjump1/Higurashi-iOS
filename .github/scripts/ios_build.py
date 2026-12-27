@@ -175,6 +175,68 @@ def verify_ipa(path, bundle, version, build):
             raise ValueError("Missing app executable")
 
 
+def locate_project(root):
+    """Find one Unity app project under at most two enclosing directories."""
+    root = Path(root).resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError(f"Expected an artifact directory: {root}")
+    candidates = []
+    visited = []
+    for directory, dirs, _ in os.walk(root):
+        parent = Path(directory)
+        relative = parent.relative_to(root)
+        if len(visited) < 16:
+            visited.append(str(relative))
+        if "Unity-iPhone.xcodeproj" in dirs:
+            candidates.append(parent / "Unity-iPhone.xcodeproj")
+        if len(relative.parts) >= 2:
+            dirs.clear()
+        else:
+            dirs[:] = sorted(d for d in dirs if not d.endswith(".xcodeproj"))
+
+    if not candidates:
+        raise ValueError(f"No Unity-iPhone.xcodeproj under {root}; searched {visited}")
+    if len(candidates) != 1:
+        raise ValueError(f"Multiple Unity-iPhone projects: {[str(p) for p in candidates]}")
+    project = candidates[0]
+    if project.is_symlink() or any(c in str(project) for c in "\r\n"):
+        raise ValueError(f"Invalid Unity-iPhone project path: {project!r}")
+    for file in (project / "project.pbxproj", project.parent / "Info.plist"):
+        if file.is_symlink() or not file.is_file() or not file.stat().st_size:
+            raise ValueError(f"Missing or empty Xcode file: {file}")
+    return project
+
+
+def release_bundle_id(project):
+    # Unity writes the app, tests and framework configurations to the same pbxproj.
+    # Only the app Release configuration uses the adjacent, top-level Info.plist.
+    text = (project / "project.pbxproj").read_text(encoding="utf-8")
+    matches = []
+    for block in re.split(r"\bisa\s*=\s*XCBuildConfiguration\s*;", text)[1:]:
+        fields = dict(re.findall(
+            r'^\s*(INFOPLIST_FILE|PRODUCT_BUNDLE_IDENTIFIER|name)\s*=\s*"?([^";\n]+?)"?\s*;',
+            block, flags=re.MULTILINE))
+        if fields.get("name") == "Release" and fields.get("INFOPLIST_FILE") == "Info.plist":
+            matches.append(fields.get("PRODUCT_BUNDLE_IDENTIFIER"))
+    if len(matches) != 1 or not matches[0]:
+        raise ValueError("Cannot identify a unique app Release bundle identifier")
+    return matches[0]
+
+
+def verify_project(project, bundle, version, build):
+    info = plistlib.loads((project.parent / "Info.plist").read_bytes())
+    if not isinstance(info, dict):
+        raise ValueError("Invalid Xcode metadata")
+    for field, expected in (("CFBundleVersion", build), ("CFBundleShortVersionString", version),
+                            ("CFBundleIdentifier", bundle)):
+        actual = str(info.get(field, ""))
+        if field == "CFBundleIdentifier" and actual in (
+                "$(PRODUCT_BUNDLE_IDENTIFIER)", "${PRODUCT_BUNDLE_IDENTIFIER}"):
+            actual = release_bundle_id(project)
+        if actual != expected:
+            raise ValueError(f"Xcode project {field} mismatch")
+
+
 def restore(env):
     ep = env["CHAPTER_NUMBER"]
     bundle = bundle_id(env, ep)
@@ -193,27 +255,16 @@ def restore(env):
                     Path("restored").mkdir(exist_ok=True)
                     path.rename(Path("restored") / path.name)
                 else:
-                    project = Path(work) / "Unity-iPhone.xcodeproj" / "project.pbxproj"
-                    plist = Path(work) / "Info.plist"
-                    if not project.is_file() or not project.stat().st_size or not plist.is_file():
-                        raise ValueError("Incomplete Unity-iPhone project")
-                    info = plistlib.loads(plist.read_bytes())
-                    if not isinstance(info, dict):
-                        raise ValueError("Invalid Xcode metadata")
-                    # Xcode also supports build-setting placeholders here.
-                    for field, expected in (("CFBundleVersion", env["BUILD_NUMBER"]),
-                                            ("CFBundleShortVersionString", env["APP_VERSION"]),
-                                            ("CFBundleIdentifier", bundle)):
-                        actual = str(info.get(field, ""))
-                        if actual and not actual.startswith("$(") and actual != expected:
-                            raise ValueError(f"Xcode project {field} mismatch")
+                    project = locate_project(work)
+                    verify_project(project, bundle, env["APP_VERSION"], env["BUILD_NUMBER"])
+                    print(f"EP{ep}: verified {project.relative_to(Path(work).resolve())}")
                     Path("build").mkdir(exist_ok=True)
                     Path(work).rename("build/iOS")
             output("kind", kind)
             print(f"EP{ep}: restored {kind} from run {run}")
             return
         except INVALID_ARTIFACT + (subprocess.SubprocessError,) as error:
-            print(f"::warning::EP{ep} cannot restore {kind} ({type(error).__name__}); falling back.")
+            print(f"::warning::EP{ep} cannot restore {kind} ({error}); falling back.")
     output("kind", "export")
     print(f"EP{ep}: fresh Unity export")
 
@@ -241,4 +292,11 @@ def collect(env):
 
 
 if __name__ == "__main__":
-    {"plan": plan, "restore": restore, "pending": pending, "collect": collect}[sys.argv[1]](os.environ)
+    if sys.argv[1] == "locate":
+        try:
+            print(locate_project(sys.argv[2]))
+        except (OSError, ValueError) as error:
+            sys.exit(f"Cannot locate exported Xcode project: {error}")
+    else:
+        commands = {"plan": plan, "restore": restore, "pending": pending, "collect": collect}
+        commands[sys.argv[1]](os.environ)
