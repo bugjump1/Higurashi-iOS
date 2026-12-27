@@ -1,0 +1,72 @@
+name: Compile one unsigned iOS chapter
+description: Download, build and publish one chapter in an isolated temporary directory
+inputs:
+  chapter:
+    description: Two-digit chapter
+    required: true
+  batch:
+    description: Build fingerprint and shared CFBundleVersion
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Allocate chapter workspace
+      id: workspace
+      shell: bash
+      run: echo "dir=$(mktemp -d "$RUNNER_TEMP/higurashi.XXXXXXXX")" >> "$GITHUB_OUTPUT"
+
+    - name: Download Xcode project
+      uses: actions/download-artifact@v4
+      with:
+        name: Higurashi-${{ inputs.chapter }}-${{ inputs.batch }}-XcodeProject-intermediate
+        github-token: ${{ github.token }}
+        run-id: ${{ github.run_id }}
+        path: ${{ steps.workspace.outputs.dir }}/project
+
+    - name: Compile and package unsigned IPA
+      shell: bash
+      working-directory: ${{ steps.workspace.outputs.dir }}
+      env:
+        CHAPTER_NUMBER: ${{ inputs.chapter }}
+      run: |
+        set -euo pipefail
+        test -d project/Unity-iPhone.xcodeproj
+        xcodebuild \
+          -project "$PWD/project/Unity-iPhone.xcodeproj" \
+          -scheme Unity-iPhone \
+          -configuration Release \
+          -sdk iphoneos \
+          -derivedDataPath "$PWD/DerivedData" \
+          ARCHS=arm64 \
+          ONLY_ACTIVE_ARCH=NO \
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+          TARGETED_DEVICE_FAMILY="1,2" \
+          CODE_SIGNING_ALLOWED=NO \
+          CODE_SIGNING_REQUIRED=NO \
+          CODE_SIGN_IDENTITY="" \
+          DEVELOPMENT_TEAM="" \
+          clean build
+        apps=(DerivedData/Build/Products/Release-iphoneos/*.app)
+        [[ ${#apps[@]} == 1 && -d "${apps[0]}" ]]
+        mkdir Payload
+        ditto "${apps[0]}" "Payload/$(basename "${apps[0]}")"
+        ditto -c -k --sequesterRsrc --keepParent Payload "Higurashi-${CHAPTER_NUMBER}-iOS-unsigned.ipa"
+
+    - name: Save IPA immediately
+      uses: actions/upload-artifact@v4
+      with:
+        name: Higurashi-${{ inputs.chapter }}-${{ inputs.batch }}-IPA-intermediate
+        path: ${{ steps.workspace.outputs.dir }}/Higurashi-${{ inputs.chapter }}-iOS-unsigned.ipa
+        overwrite: true
+        if-no-files-found: error
+        retention-days: 3
+        compression-level: 0
+
+    - name: Free chapter workspace
+      if: always() && steps.workspace.outcome == 'success'
+      shell: bash
+      env:
+        DIR: ${{ steps.workspace.outputs.dir }}
+      run: |
+        [[ "$DIR" == "$RUNNER_TEMP"/higurashi.* && "$(dirname "$DIR")" == "$RUNNER_TEMP" ]] || exit 1
+        rm -rf -- "$DIR"

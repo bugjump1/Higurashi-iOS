@@ -18,6 +18,10 @@ on:
           - '07'
           - '08'
           - 'all'
+      reuse_previous:
+        description: Resume a failed build of the same commit and inputs (keeps its iOS build number)
+        type: boolean
+        default: true
       bundle_identifier:
         description: Optional Bundle ID override for single-chapter builds (leave blank when chapter_number is 'all')
         required: false
@@ -32,7 +36,7 @@ on:
       - develop
 
 permissions:
-  actions: write
+  actions: read
   contents: read
 
 concurrency:
@@ -42,6 +46,10 @@ concurrency:
 jobs:
   core-tests:
     name: Core smoke tests
+    outputs:
+      batch: ${{ steps.plan.outputs.batch }}
+      build: ${{ steps.plan.outputs.build }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -61,6 +69,10 @@ jobs:
             exit 1
           fi
           TRIMMED_BUNDLE_ID="$(printf '%s' "$BUNDLE_IDENTIFIER" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [[ -n "$TRIMMED_BUNDLE_ID" && ! "$TRIMMED_BUNDLE_ID" =~ ^[a-zA-Z0-9.-]+$ ]]; then
+            echo "Invalid bundle identifier. Use letters, numbers, dots and hyphens only." >&2
+            exit 1
+          fi
           if [[ "$CHAPTER_NUMBER" == "all" && -n "$TRIMMED_BUNDLE_ID" ]]; then
             echo "Invalid bundle_identifier '$TRIMMED_BUNDLE_ID' for chapter_number='all': all 8 chapters would share one Bundle ID and collide on iOS. Leave bundle_identifier empty to use default per-chapter IDs (com.bugjump.higurashi.ep01..ep08), or build a single chapter." >&2
             exit 1
@@ -91,23 +103,76 @@ jobs:
       - name: Compile Buriko runtime probe
         run: dotnet build tools/Higurashi.RuntimeProbe/Higurashi.RuntimeProbe.csproj --configuration Release
 
+      - name: Test resume and collection logic
+        run: python3 -B .github/scripts/test_ios_build.py
+
+      - name: Plan compatible chapter artifacts
+        id: plan
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHAPTER_NUMBER: ${{ inputs.chapter_number }}
+          APP_VERSION: ${{ inputs.app_version }}
+          BUNDLE_IDENTIFIER: ${{ inputs.bundle_identifier }}
+          REUSE_PREVIOUS: ${{ inputs.reuse_previous }}
+          ICON_01_1: ${{ secrets.HIGURASHI_APP_ICON_BASE64_1 }}
+          ICON_01_2: ${{ secrets.HIGURASHI_APP_ICON_BASE64_2 }}
+          ICON_02_1: ${{ secrets.HIGURASHI_EP02_APP_ICON_BASE64_1 }}
+          ICON_02_2: ${{ secrets.HIGURASHI_EP02_APP_ICON_BASE64_2 }}
+          ICON_03_1: ${{ secrets.HIGURASHI_EP03_APP_ICON_BASE64_1 }}
+          ICON_03_2: ${{ secrets.HIGURASHI_EP03_APP_ICON_BASE64_2 }}
+          ICON_04_1: ${{ secrets.HIGURASHI_EP04_APP_ICON_BASE64_1 }}
+          ICON_04_2: ${{ secrets.HIGURASHI_EP04_APP_ICON_BASE64_2 }}
+          ICON_05_1: ${{ secrets.HIGURASHI_EP05_APP_ICON_BASE64_1 }}
+          ICON_05_2: ${{ secrets.HIGURASHI_EP05_APP_ICON_BASE64_2 }}
+          ICON_06_1: ${{ secrets.HIGURASHI_EP06_APP_ICON_BASE64_1 }}
+          ICON_06_2: ${{ secrets.HIGURASHI_EP06_APP_ICON_BASE64_2 }}
+          ICON_07_1: ${{ secrets.HIGURASHI_EP07_APP_ICON_BASE64_1 }}
+          ICON_07_2: ${{ secrets.HIGURASHI_EP07_APP_ICON_BASE64_2 }}
+          ICON_08_1: ${{ secrets.HIGURASHI_EP08_APP_ICON_BASE64_1 }}
+          ICON_08_2: ${{ secrets.HIGURASHI_EP08_APP_ICON_BASE64_2 }}
+        run: python3 -B .github/scripts/ios_build.py plan
+
   export-xcode:
     name: Export Xcode project
     needs: core-tests
     if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
-      matrix:
-        chapter_number: ${{ fromJSON(inputs.chapter_number == 'all' && '["01","02","03","04","05","06","07","08"]' || format('["{0}"]', inputs.chapter_number)) }}
+      matrix: ${{ fromJSON(needs.core-tests.outputs.matrix) }}
     env:
       CHAPTER_NUMBER: ${{ matrix.chapter_number }}
+      BATCH: ${{ needs.core-tests.outputs.batch }}
+      BUILD_NUMBER: ${{ needs.core-tests.outputs.build }}
+      APP_VERSION: ${{ inputs.app_version }}
+      BUNDLE_IDENTIFIER: ${{ inputs.bundle_identifier }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Restore a verified IPA or Xcode project
+        id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_RUN: ${{ matrix.ipa }}
+          PROJECT_RUN: ${{ matrix.project }}
+        run: python3 -B .github/scripts/ios_build.py restore
+
+      - name: Publish reused IPA in this run
+        if: steps.restore.outputs.kind == 'IPA'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Higurashi-${{ env.CHAPTER_NUMBER }}-${{ env.BATCH }}-IPA-intermediate
+          path: restored/Higurashi-${{ env.CHAPTER_NUMBER }}-iOS-unsigned.ipa
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+          compression-level: 0
+
       - name: Restore chapter app icon
+        if: steps.restore.outputs.kind == 'export'
         shell: bash
         env:
           APP_ICON_BASE64_1: ${{ matrix.chapter_number == '08' && secrets.HIGURASHI_EP08_APP_ICON_BASE64_1 || matrix.chapter_number == '07' && secrets.HIGURASHI_EP07_APP_ICON_BASE64_1 || matrix.chapter_number == '06' && secrets.HIGURASHI_EP06_APP_ICON_BASE64_1 || matrix.chapter_number == '05' && secrets.HIGURASHI_EP05_APP_ICON_BASE64_1 || matrix.chapter_number == '04' && secrets.HIGURASHI_EP04_APP_ICON_BASE64_1 || matrix.chapter_number == '03' && secrets.HIGURASHI_EP03_APP_ICON_BASE64_1 || matrix.chapter_number == '02' && secrets.HIGURASHI_EP02_APP_ICON_BASE64_1 || matrix.chapter_number == '01' && secrets.HIGURASHI_APP_ICON_BASE64_1 || '' }}
@@ -123,6 +188,7 @@ jobs:
             > ios-port/Assets/Branding/AppIcon.png
 
       - name: Cache Unity Library
+        if: steps.restore.outputs.kind == 'export'
         uses: actions/cache@v4
         with:
           path: ios-port/Library
@@ -131,6 +197,7 @@ jobs:
           key: unity-library-ios-v2-6000.0.65f1-${{ hashFiles('ios-port/ProjectSettings/ProjectVersion.txt', 'ios-port/Packages/manifest.json', 'ios-port/Assets/**') }}
 
       - name: Export iOS Xcode project
+        if: steps.restore.outputs.kind == 'export'
         uses: game-ci/unity-builder@v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
@@ -148,139 +215,191 @@ jobs:
           customParameters: >-
             -customBuildPath /github/workspace/build/iOS
             -chapterNumber ${{ env.CHAPTER_NUMBER }}
-            -bundleIdentifier ${{ inputs.chapter_number == 'all' && format('com.bugjump.higurashi.ep{0}', env.CHAPTER_NUMBER) || (inputs.bundle_identifier || format('com.bugjump.higurashi.ep{0}', env.CHAPTER_NUMBER)) }}
+            -bundleIdentifier ${{ matrix.bundle }}
             -appVersion ${{ inputs.app_version }}
-            -buildNumber ${{ github.run_number }}
+            -buildNumber ${{ env.BUILD_NUMBER }}
 
       - name: Upload Xcode project for compile job
+        if: steps.restore.outputs.kind != 'IPA'
         uses: actions/upload-artifact@v4
         with:
-          name: Higurashi-${{ env.CHAPTER_NUMBER }}-XcodeProject-intermediate
+          name: Higurashi-${{ env.CHAPTER_NUMBER }}-${{ env.BATCH }}-XcodeProject-intermediate
           path: build/iOS
           if-no-files-found: error
-          retention-days: 1
+          overwrite: true
+          retention-days: 3
           compression-level: 6
 
-  compile-unsigned:
-    name: Compile unsigned IPA
-    needs: export-xcode
-    strategy:
-      fail-fast: false
-      matrix:
-        chapter_number: ${{ fromJSON(inputs.chapter_number == 'all' && '["01","02","03","04","05","06","07","08"]' || format('["{0}"]', inputs.chapter_number)) }}
-    env:
-      CHAPTER_NUMBER: ${{ matrix.chapter_number }}
-    runs-on: macos-15
-    timeout-minutes: 60
+  prepare-compile:
+    name: Check which chapters need macOS
+    needs: [core-tests, export-xcode]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.core-tests.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      pending: ${{ steps.check.outputs.pending }}
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BATCH: ${{ needs.core-tests.outputs.batch }}
+          CHAPTER_NUMBER: ${{ inputs.chapter_number }}
+        run: python3 -B .github/scripts/ios_build.py pending
 
-      - name: Download Xcode project
-        uses: actions/download-artifact@v4
-        with:
-          name: Higurashi-${{ env.CHAPTER_NUMBER }}-XcodeProject-intermediate
-          path: build/iOS
+  compile-unsigned:
+    name: Compile unsigned IPAs sequentially
+    needs: [core-tests, prepare-compile]
+    if: ${{ !cancelled() && needs.prepare-compile.result == 'success' && needs.prepare-compile.outputs.pending != '[]' }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for IPAs saved by earlier attempts
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BATCH: ${{ needs.core-tests.outputs.batch }}
+          CHAPTER_NUMBER: ${{ inputs.chapter_number }}
+        run: python3 -B .github/scripts/ios_build.py pending
 
       - name: Show build environment
         run: |
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Compile without code signing
-        shell: bash
-        run: |
-          set -euo pipefail
-          XCODE_PROJECT="$(find build/iOS -maxdepth 3 -type d -name 'Unity-iPhone.xcodeproj' -print -quit)"
-          if [[ -z "$XCODE_PROJECT" ]]; then
-            echo "Unity-iPhone.xcodeproj was not found under build/iOS." >&2
-            find build/iOS -maxdepth 3 -print >&2
-            exit 1
-          fi
-          echo "Using Xcode project: $XCODE_PROJECT"
-          xcodebuild \
-            -project "$XCODE_PROJECT" \
-            -scheme Unity-iPhone \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
-            TARGETED_DEVICE_FAMILY="1,2" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            clean build
-
-      - name: Package unsigned IPA
-        shell: bash
-        run: |
-          set -euo pipefail
-          APP_PATH="$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -type d -name '*.app' -print -quit)"
-          if [[ -z "$APP_PATH" ]]; then
-            echo "No .app product was generated." >&2
-            exit 1
-          fi
-
-          mkdir -p artifacts/Payload
-          ditto "$APP_PATH" "artifacts/Payload/$(basename "$APP_PATH")"
-          (
-            cd artifacts
-            ditto -c -k --sequesterRsrc --keepParent Payload "Higurashi-${CHAPTER_NUMBER}-iOS-unsigned.ipa"
-          )
-
-      - name: Upload IPA for final collection
-        uses: actions/upload-artifact@v4
+      - name: Compile EP01
+        id: ep01
+        if: contains(fromJSON(steps.check.outputs.pending), '01')
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/compile-chapter
         with:
-          name: Higurashi-${{ env.CHAPTER_NUMBER }}-IPA-intermediate
-          path: artifacts/Higurashi-${{ env.CHAPTER_NUMBER }}-iOS-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
+          chapter: '01'
+          batch: ${{ needs.core-tests.outputs.batch }}
+
+      - name: Compile EP02
+        id: ep02
+        if: contains(fromJSON(steps.check.outputs.pending), '02')
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/compile-chapter
+        with:
+          chapter: '02'
+          batch: ${{ needs.core-tests.outputs.batch }}
+
+      - name: Compile EP03
+        id: ep03
+        if: contains(fromJSON(steps.check.outputs.pending), '03')
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/compile-chapter
+        with:
+          chapter: '03'
+          batch: ${{ needs.core-tests.outputs.batch }}
+
+      - name: Compile EP04
+        id: ep04
+        if: contains(fromJSON(steps.check.outputs.pending), '04')
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/compile-chapter
+        with:
+          chapter: '04'
+          batch: ${{ needs.core-tests.outputs.batch }}
+
+      - name: Compile EP05
+        id: ep05
+        if: contains(fromJSON(steps.check.outputs.pending), '05')
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/compile-chapter
+        with:
+          chapter: '05'
+          batch: ${{ needs.core-tests.outputs.batch }}
+
+      - name: Compile EP06
+        id: ep06
+        if: contains(fromJSON(steps.check.outputs.pending), '06')
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/compile-chapter
+        with:
+          chapter: '06'
+          batch: ${{ needs.core-tests.outputs.batch }}
+
+      - name: Compile EP07
+        id: ep07
+        if: contains(fromJSON(steps.check.outputs.pending), '07')
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/compile-chapter
+        with:
+          chapter: '07'
+          batch: ${{ needs.core-tests.outputs.batch }}
+
+      - name: Compile EP08
+        id: ep08
+        if: contains(fromJSON(steps.check.outputs.pending), '08')
+        timeout-minutes: 20
+        continue-on-error: true
+        uses: ./.github/actions/compile-chapter
+        with:
+          chapter: '08'
+          batch: ${{ needs.core-tests.outputs.batch }}
+
+      - name: Report chapter failures after attempting the remaining chapters
+        if: contains(steps.*.outcome, 'failure')
+        run: exit 1
 
   collect-unsigned-ipas:
+    permissions:
+      actions: write
+      contents: read
     name: Collect unsigned IPA files
-    needs: compile-unsigned
+    needs: [core-tests, export-xcode, prepare-compile, compile-unsigned]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.core-tests.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - name: Download compiled IPA files
         uses: actions/download-artifact@v4
         with:
-          pattern: Higurashi-*-IPA-intermediate
+          pattern: Higurashi-*-${{ needs.core-tests.outputs.batch }}-IPA-intermediate
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
           path: release
           merge-multiple: true
 
-      - name: Verify expected IPA files
-        shell: bash
+      - name: Check each IPA identity and version
+        id: verify
         env:
           CHAPTER_NUMBER: ${{ inputs.chapter_number }}
-        run: |
-          set -euo pipefail
-          mapfile -t IPA_FILES < <(find release -maxdepth 1 -type f -name '*.ipa' -print | sort)
-          EXPECTED=1
-          if [[ "$CHAPTER_NUMBER" == "all" ]]; then
-            EXPECTED=8
-          fi
-          if [[ "${#IPA_FILES[@]}" -ne "$EXPECTED" ]]; then
-            echo "Expected $EXPECTED IPA file(s), found ${#IPA_FILES[@]}." >&2
-            find release -maxdepth 2 -type f -print >&2
-            exit 1
-          fi
-          printf 'Final IPA: %s\n' "${IPA_FILES[@]}"
+          BUNDLE_IDENTIFIER: ${{ inputs.bundle_identifier }}
+          APP_VERSION: ${{ inputs.app_version }}
+          BUILD_NUMBER: ${{ needs.core-tests.outputs.build }}
+        run: python3 -B .github/scripts/ios_build.py collect
 
-      - name: Upload final unsigned IPA collection
+      - name: Upload complete or explicitly partial IPA collection
+        if: steps.verify.outputs.present != ''
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.chapter_number == 'all' && format('Higurashi-01-08-iOS-unsigned-{0}', inputs.app_version) || format('Higurashi-{0}-iOS-unsigned-{1}', inputs.chapter_number, inputs.app_version) }}
-          path: release/*.ipa
+          name: Higurashi-${{ inputs.chapter_number == 'all' && '01-08' || inputs.chapter_number }}-iOS-unsigned-${{ inputs.app_version }}${{ steps.verify.outputs.missing != '' && '-partial' || '' }}
+          path: verified/*.ipa
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
           compression-level: 0
 
+      - name: Fail incomplete build and keep its intermediates
+        if: steps.verify.outputs.missing != ''
+        run: |
+          echo "::error::Missing chapters: ${{ steps.verify.outputs.missing }}"
+          exit 1
+
       - name: Remove intermediate artifacts from this run
+        if: success() && steps.verify.outputs.missing == '' && needs.export-xcode.result == 'success' && needs.prepare-compile.result == 'success' && needs.compile-unsigned.result != 'failure'
         uses: actions/github-script@v7
         continue-on-error: true
         with:
@@ -318,7 +437,7 @@ jobs:
               }
               if (!deleted) {
                 core.warning(
-                  `Keeping intermediate artifact ${artifact.name}; it expires automatically after one day.`
+                  `Keeping intermediate artifact ${artifact.name}; it expires automatically after three days.`
                 );
               }
             }
