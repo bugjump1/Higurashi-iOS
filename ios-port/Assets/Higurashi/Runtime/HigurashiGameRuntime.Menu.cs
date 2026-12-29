@@ -5,7 +5,7 @@ namespace Higurashi.IOS.Runtime
 {
     public sealed partial class HigurashiGameRuntime
     {
-        private GUIStyle _titleButtonStyle;
+        private GUIStyle _centerTitleBandStyle;
         private GUIStyle _titleBandStyle;
         private GUIStyle _titleBandLabel;
         private GUIStyle _guideActionStyle;
@@ -15,15 +15,20 @@ namespace Higurashi.IOS.Runtime
         private int _measuredCreditSize;
         private float _creditWidth;
 
+        private static GUIStyle TitleBandStyle(Texture2D highlight)
+        {
+            return new GUIStyle
+            {
+                hover = { background = highlight },
+                active = { background = highlight },
+                focused = { background = highlight }
+            };
+        }
+
         private void CreateMenuStyles()
         {
-            _titleButtonStyle = new GUIStyle(_pcButtonStyle);
-            _titleBandStyle = new GUIStyle
-            {
-                hover = { background = _skin.TitleHighlight },
-                active = { background = _skin.TitleHighlight },
-                focused = { background = _skin.TitleHighlight }
-            };
+            _centerTitleBandStyle = TitleBandStyle(_skin.CenterTitleHighlight);
+            _titleBandStyle = TitleBandStyle(_skin.TitleHighlight);
             _titleBandLabel = MakeStyle(1, TextAnchor.MiddleRight, FontStyle.Bold, Color.white);
             _guideActionStyle = MakeStyle(1, TextAnchor.MiddleRight, FontStyle.Normal,
                 new Color(1f, .92f, .90f));
@@ -71,28 +76,28 @@ namespace Higurashi.IOS.Runtime
             var extras = IsTipsMenuUnlocked;
             var row = 0;
             var titleReady = _host.IsTitleInputReady;
-            if (TitleButton(canvas, late, row++, "开始游戏", "开 始 游 戏") && titleReady)
+            if (TitleButton(canvas, late, row++, "开 始 游 戏") && titleReady)
             {
                 StartGame();
             }
-            if (TitleButton(canvas, late, row++, "继续游戏", "继 续 游 戏") && titleReady)
+            if (TitleButton(canvas, late, row++, "继 续 游 戏") && titleReady)
             {
                 _saveLoadVisible = true;
                 SuppressInput();
             }
-            if (TitleButton(canvas, late, row++, "系统设置", "系 统 设 置") && titleReady)
+            if (TitleButton(canvas, late, row++, "系 统 设 置") && titleReady)
             {
                 _settingsVisible = true;
                 SuppressInput();
             }
             if (extras &&
-                TitleButton(canvas, late, row++, "追加内容", "追 加 内 容") && titleReady)
+                TitleButton(canvas, late, row++, "追 加 内 容") && titleReady)
             {
                 RefreshUnlockProgressFromSaves();
                 _extrasVisible = true;
                 SuppressInput();
             }
-            if (TitleButton(canvas, late, row, "操作说明", "操 作 说 明") && titleReady)
+            if (TitleButton(canvas, late, row, "操 作 说 明") && titleReady)
             {
                 _helpVisible = true;
                 SuppressInput();
@@ -107,24 +112,19 @@ namespace Higurashi.IOS.Runtime
             return new Rect(stage.center.x - width * .5f, stage.center.y - height * .5f, width, height);
         }
 
-        private bool TitleButton(Rect canvas, bool late, int row, string label, string spaced)
+        private bool TitleButton(Rect canvas, bool late, int row, string label)
         {
             var h = canvas.height;
-            if (!late)
-            {
-                var button = new Rect(canvas.x + .35f * canvas.width,
-                    canvas.y + (.539f + .0835f * row) * h, canvas.width * .30f, .0765f * h);
-                _titleButtonStyle.fontSize = Mathf.RoundToInt(h * .030f);
-                return GUI.Button(button, label, _titleButtonStyle);
-            }
-
-            // Answer arcs use a wide, transparent hit band with a right-aligned caption.
-            var band = new Rect(canvas.x + canvas.width * .03f,
-                canvas.y + (.313f + .079f * row) * h, canvas.width * .94f, .078f * h);
-            var clicked = GUI.Button(band, GUIContent.none, _titleBandStyle);
-            band.width -= canvas.width * .005f;
+            // The fifth early-arc row shares its vertical range with the credits.
+            // Keep its tap target between the two footer columns even at 4:3.
+            var band = late
+                ? Relative(canvas, .03f, .313f + .079f * row, .94f, .078f)
+                : Relative(canvas, .35f, .539f + .0835f * row, .30f, .0765f);
+            var clicked = GUI.Button(band, GUIContent.none, late ? _titleBandStyle : _centerTitleBandStyle);
+            if (late) band.width -= canvas.width * .005f;
+            _titleBandLabel.alignment = late ? TextAnchor.MiddleRight : TextAnchor.MiddleCenter;
             _titleBandLabel.fontSize = Mathf.RoundToInt(h * .0265f);
-            DrawOutlinedLabel(band, spaced, _titleBandLabel);
+            DrawOutlinedLabel(band, label, _titleBandLabel);
             return clicked;
         }
 
@@ -156,7 +156,7 @@ namespace Higurashi.IOS.Runtime
             var line = new Rect(area.x, area.y + area.height * .17f, area.width, area.height * .34f);
             DrawOutlinedLabel(line, title, _portTitleStyle);
             line.y += area.height * .34f;
-            DrawOutlinedLabel(line, subtitle, _portSubtitleStyle);
+            DrawOutlinedLabel(line, subtitle, _portSubtitleStyle, .65f);
         }
 
         private bool MenuButton(Rect rect, PcSkin.Icon icon, string label)

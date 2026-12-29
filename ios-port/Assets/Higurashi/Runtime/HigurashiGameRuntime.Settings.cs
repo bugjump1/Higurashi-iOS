@@ -12,6 +12,7 @@ namespace Higurashi.IOS.Runtime
         private GUIStyle _selectedSurfaceStyle;
         private GUIStyle _percentStyle;
         private GUIStyle _sampleStyle;
+        private GUIStyle _emptySlotStyle;
 
         private void CreateControlStyles()
         {
@@ -25,6 +26,8 @@ namespace Higurashi.IOS.Runtime
             _percentStyle = MakeStyle(1, TextAnchor.MiddleRight, FontStyle.Normal, Color.white);
             _sampleStyle = MakeStyle(1, TextAnchor.MiddleCenter, FontStyle.Normal, Color.white);
             _sampleStyle.wordWrap = true;
+            _emptySlotStyle = MakeStyle(1, TextAnchor.MiddleLeft, FontStyle.Normal,
+                new Color(.84f, .78f, .78f));
         }
 
         private bool SurfaceButton(Rect rect, string text, float fontSize, bool selected = false)
@@ -208,6 +211,7 @@ namespace Higurashi.IOS.Runtime
             _menuAccentStyle.fontSize = Mathf.RoundToInt(.025f * h);
             _saveSummaryStyle.fontSize = Mathf.RoundToInt(.0175f * h);
             _saveSummaryStyle.clipping = TextClipping.Clip;
+            _emptySlotStyle.fontSize = Mathf.RoundToInt(.0195f * h);
             for (var slot = 1; slot <= 10; slot++)
             {
                 var column = (slot - 1) % 2;
@@ -257,7 +261,15 @@ namespace Higurashi.IOS.Runtime
         {
             var scale = rect.height / 100f;
             var info = ReadSaveSlotInfo(slot);
-            GUI.DrawTexture(rect, info == null ? _skin.EmptySlot : _skin.Slot);
+            if (info == null)
+            {
+                FillRect(rect, new Color(.56f, .38f, .40f, .48f));
+                GUI.DrawTexture(Inset(rect, Mathf.Max(1f, scale)), _skin.EmptySlot);
+            }
+            else
+            {
+                GUI.DrawTexture(rect, _skin.Slot);
+            }
             FillRect(new Rect(rect.x, rect.y, 4f * scale, rect.height), info == null
                 ? new Color(.46f, .31f, .31f) : new Color(.73f, .21f, .21f));
             var canSave = CanSaveGame() && slot != LatestSaveSlot;
@@ -269,20 +281,24 @@ namespace Higurashi.IOS.Runtime
                 : buttonCount * buttonWidth + (buttonCount - 1) * buttonGap;
             var textX = rect.x + 14f * scale;
             var textWidth = rect.width - 28f * scale - controlsWidth;
-            GUI.Label(new Rect(textX, rect.y + 4f * scale, textWidth, 32f * scale),
+            var titleY = info == null ? rect.center.y - 33f * scale : rect.y + 4f * scale;
+            GUI.Label(new Rect(textX, titleY, textWidth, 32f * scale),
                 slot == LatestSaveSlot
                     ? "最新保存"
                     : "文件 " + (slot - 1).ToString("00", CultureInfo.InvariantCulture),
                 _menuAccentStyle);
-            GUI.Label(new Rect(textX, rect.y + 37f * scale, textWidth, rect.height - 40f * scale),
-                info == null
-                    ? "— 空存档 —"
-                    : info.Timestamp.ToString("MM-dd HH:mm") + "  " +
-                      (IsKnownLegacyTipsBrowserSave(info) ||
-                       IsKnownInvalidControlFlowSave(info)
-                          ? "检测到异常流程存档，载入时自动恢复"
-                          : info.Summary),
-                _saveSummaryStyle);
+            if (info == null)
+            {
+                GUI.Label(new Rect(textX, rect.center.y + scale, textWidth, 32f * scale),
+                    "— 空存档 —", _emptySlotStyle);
+            }
+            else
+            {
+                var summary = IsKnownLegacyTipsBrowserSave(info) || IsKnownInvalidControlFlowSave(info)
+                    ? "检测到异常流程存档，载入时自动恢复" : info.Summary;
+                GUI.Label(new Rect(textX, rect.y + 37f * scale, textWidth, rect.height - 40f * scale),
+                    info.Timestamp.ToString("MM-dd HH:mm") + "  " + summary, _saveSummaryStyle);
+            }
 
             var buttonX = rect.xMax - controlsWidth - 10f * scale;
             if (canSave && SurfaceButton(new Rect(buttonX, rect.center.y - 26f * scale,

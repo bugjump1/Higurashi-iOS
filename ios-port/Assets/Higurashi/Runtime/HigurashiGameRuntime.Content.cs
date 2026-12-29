@@ -267,8 +267,11 @@ namespace Higurashi.IOS.Runtime
             }
             var stage = GetContentRect();
             FillRect(stage, Color.black);
-            if (_host.TipsBackgroundTexture != null)
-                GUI.DrawTexture(stage, _host.TipsBackgroundTexture, ScaleMode.ScaleToFit, true);
+            var background = _host.TipsBackgroundTexture;
+            if (background != null)
+                GUI.DrawTexture(stage, background, ScaleMode.ScaleToFit, true);
+            else
+                GUI.DrawTexture(stage, _skin.DecisionPanel);
             GUI.DrawTexture(stage, _skin.ContentShade);
             DrawMenuHeader(stage, _host.NewTipsOnly ? "新的 TIPS" : "TIPS 图鉴");
             var entries = _host.GetVisibleTips(_runtime.Memory);

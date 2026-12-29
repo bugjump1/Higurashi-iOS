@@ -138,6 +138,7 @@ namespace Higurashi.IOS.Runtime.Buriko
         private bool _tipReading;
         private int _tipsVisibleChapterOverride = -1;
         private Texture2D _tipsBackgroundTexture;
+        private bool _tipsBackgroundLoaded;
         private int _fragmentPage;
         private int _selectedFragmentId = -1;
         private float _fragmentStartedAt;
@@ -190,7 +191,22 @@ namespace Higurashi.IOS.Runtime.Buriko
         internal bool NewTipsOnly => _tipsScope == TipsVisibilityPolicy.ScopeNewOnly;
         public int SelectedTipId => _selectedTipId;
         public int CurrentChapterNumber => _memory == null ? 0 : Math.Max(0, _memory.GetLocalFlag("ChapterNumber"));
-        public Texture2D TipsBackgroundTexture => _tipsBackgroundTexture;
+        public Texture2D TipsBackgroundTexture
+        {
+            get
+            {
+                // ex_tips is the complete unlock notice, including text and a logo.
+                // Load the clean shrine through the normal CG/OG background cascade.
+                if (!_tipsBackgroundLoaded && _assets != null)
+                {
+                    var episode = HigurashiActiveChapter.Profile.EpisodeNumber;
+                    var name = episode == 4 || episode == 7 ? "background/ji1_01" : "background/ji1";
+                    _tipsBackgroundTexture = LoadBackgroundTexture(name, _memory);
+                    _tipsBackgroundLoaded = true;
+                }
+                return _tipsBackgroundTexture;
+            }
+        }
         public int FragmentPage => _fragmentPage;
         public int SelectedFragmentId => _selectedFragmentId;
         public bool GameplayUiVisible { get; private set; }
@@ -466,6 +482,7 @@ namespace Higurashi.IOS.Runtime.Buriko
         {
             _settings = settings ?? new HigurashiUserSettings();
             _streamingAssetsRoot = Path.Combine(installedGameDataRoot, "StreamingAssets");
+            _tipsBackgroundLoaded = false;
             _assets = new UnityAssetLoader(installedGameDataRoot);
             _fragmentCatalog = HigurashiFragmentCatalog.Load(_streamingAssetsRoot);
             _tipsCatalog = HigurashiTipsCatalog.Load(installedGameDataRoot);
@@ -631,6 +648,7 @@ namespace Higurashi.IOS.Runtime.Buriko
             var backgroundIndex = ClampIndex(_settings.backgroundStyleIndex, _backgroundSets.Count);
             var backgroundStyleChanged = _appliedBackgroundStyleIndex >= 0 &&
                                          _appliedBackgroundStyleIndex != backgroundIndex;
+            _tipsBackgroundLoaded = false;
             _appliedBackgroundStyleIndex = backgroundIndex;
             _settings.spriteStyleIndex = spriteIndex;
             _settings.backgroundStyleIndex = backgroundIndex;
@@ -1325,7 +1343,6 @@ namespace Higurashi.IOS.Runtime.Buriko
                 case 86:
                     _tipReading = false;
                     _tipsVisibleChapterOverride = -1;
-                    _tipsBackgroundTexture = LoadBackgroundTexture("ex_tips", memory);
                     _tipsChapterVisible = false;
                     _tipsListVisible = true;
                     _tipsLibraryStandalone = false;
@@ -1678,7 +1695,6 @@ namespace Higurashi.IOS.Runtime.Buriko
             _selectedTipId = -1;
             _tipsVisibleChapterOverride = Math.Max(0, unlockedChapter);
             TitleVisible = false;
-            _tipsBackgroundTexture = LoadBackgroundTexture("ex_tips", memory);
             GameplayUiVisible = true;
             InterfaceEnabled = true;
             HistoryVisible = false;

@@ -14,7 +14,7 @@ namespace Higurashi.IOS.Runtime
         internal readonly Texture2D White, Transparent, Button, Hover, Pressed;
         internal readonly Texture2D Panel, Header, FragmentHeader, Slot, EmptySlot, Track, Fill, Thumb;
 
-        internal readonly Texture2D TitleHighlight, GuideLine, GuideDiamond, OptionRow;
+        internal readonly Texture2D TitleHighlight, CenterTitleHighlight, GuideLine, GuideDiamond, OptionRow;
 
         // Generated on the first visit to EP08's fragment browser only.
         private Texture2D _fragmentButton, _fragmentGlow, _fragmentPrevious, _fragmentNext;
@@ -62,6 +62,7 @@ namespace Higurashi.IOS.Runtime
             White = Paint(1, 1, (x, y) => Color.white);
             Transparent = Paint(1, 1, (x, y) => Color.clear);
             OptionRow = Gradient(Rgb(0xbc0707), Rgb(0x4b1212), Rgb(0x4b1212, 0f), .48f);
+            CenterTitleHighlight = Gradient(Rgb(0xed0000, 0), Rgb(0xed0000), Rgb(0xed0000, 0), .5f);
             TitleHighlight = Gradient(Rgb(0xed0000, 0), Rgb(0xed0000), Rgb(0xed0000), .7f);
             GuideLine = Gradient(Rgb(0xad7171, 0), Rgb(0xad7171, .37f), Rgb(0xad7171, 0), .5f);
             GuideDiamond = Paint(16, 16, (x, y) =>
@@ -72,8 +73,8 @@ namespace Higurashi.IOS.Runtime
             Panel = Gradient(Rgb(0x080808, .86f), Rgb(0x171010, .82f), Rgb(0x9c0000, .80f), .4f);
             Header = Gradient(Rgb(0xfa0000), Rgb(0x6d0909), Rgb(0x090707), .6f);
             FragmentHeader = Gradient(Rgb(0x75479c), Rgb(0x392852), Rgb(0x100a20), .6f);
-            Slot = Gradient(Rgb(0x501116, .68f), Rgb(0x1b1011, .77f), Rgb(0x090809, .73f), .48f);
-            EmptySlot = Paint(1, 1, (x, y) => Rgb(0x191718, .60f));
+            Slot = Gradient(Rgb(0x681317, .80f), Rgb(0x241214, .82f), Rgb(0x090809, .77f), .48f);
+            EmptySlot = Paint(1, 1, (x, y) => Rgb(0x32282b, .82f));
             Track = Paint(1, 10, (x, y) => y == 0 || y == 9 ? Rgb(0xcccccc) : Rgb(0x080808));
             Fill = Paint(1, 10, (x, y) => y == 0 || y == 9 ? Rgb(0xff9999) : Rgb(0xce1616));
             Thumb = Rounded(24, 28, 5, 2, Rgb(0xee1111), t => Rgb(0xeeeeee));

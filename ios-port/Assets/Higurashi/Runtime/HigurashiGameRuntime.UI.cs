@@ -78,7 +78,18 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
 
-            DrawPresentation();
+            // Draw just the title scene behind its submenus. Never mutate Buriko's
+            // layers: closing a menu must restore the full title on the next frame.
+            if (_host.TitleVisible && (_chapterJumpVisible || _extrasVisible ||
+                _settingsVisible || _saveLoadVisible || _helpVisible))
+            {
+                if (_host.BackgroundTexture != null)
+                    DrawBackgroundTexture(GetContentRect(), _host.BackgroundTexture, 1f);
+            }
+            else
+            {
+                DrawPresentation();
+            }
             if (_host.MovieVisible)
             {
                 if (_host.MovieTexture != null)
@@ -1418,10 +1429,10 @@ namespace Higurashi.IOS.Runtime
             GUI.Label(rect, text, style);
         }
 
-        private void DrawOutlinedLabel(Rect rect, string text, GUIStyle style)
+        private void DrawOutlinedLabel(Rect rect, string text, GUIStyle style, float outlineScale = 1f)
         {
             var original = style.normal.textColor;
-            var distance = Mathf.Max(2f, 2f * UiScale);
+            var distance = Mathf.Max(2f, 2f * UiScale) * outlineScale;
             style.normal.textColor = Color.black;
             for (var y = -1; y <= 1; y++)
             {
@@ -1445,8 +1456,12 @@ namespace Higurashi.IOS.Runtime
         private Rect GetContentRect()
         {
             var safe = GetGuiSafeArea();
-            var fitted = AspectFitLayout.Fit(
-                safe.x, safe.y, safe.width, safe.height, GetPresentationAspect());
+            // A gallery restored from a checkpoint may have a different aspect
+            // than the scene behind it. Leave the story's remembered aspect intact.
+            var gallery = _host.TipsListVisible ? _host.TipsBackgroundTexture : null;
+            var aspect = gallery != null && gallery.height > 0
+                ? (float)gallery.width / gallery.height : GetPresentationAspect();
+            var fitted = AspectFitLayout.Fit(safe.x, safe.y, safe.width, safe.height, aspect);
             return new Rect(fitted.X, fitted.Y, fitted.Width, fitted.Height);
         }
 
