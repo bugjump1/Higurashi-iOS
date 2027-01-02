@@ -25,6 +25,16 @@ namespace Higurashi.IOS.Compatibility
             return backgroundStyleIndex == 1 ? 4f / 3f : 16f / 9f;
         }
 
+        // EP08 draws the same six 640x480 backdrops for both background styles.
+        // flow.mg starts the fade before the list UI becomes visible.
+        public static bool IsFragmentBackdrop(string name)
+        {
+            const string prefix = "kakera_back_0";
+            return name != null && name.Length == prefix.Length + 1 &&
+                name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                name[prefix.Length] >= '1' && name[prefix.Length] <= '6';
+        }
+
         public static float LogicalCanvasWidthForBackgroundStyle(int backgroundStyleIndex)
         {
             return 480f * AspectForBackgroundStyle(backgroundStyleIndex);
@@ -94,8 +104,14 @@ namespace Higurashi.IOS.Compatibility
             string currentName, int currentWidth, int currentHeight,
             string previousName, int previousWidth, int previousHeight,
             float lastRealBackgroundAspect,
-            float fallbackAspect = 16f / 9f)
+            float fallbackAspect = 16f / 9f,
+            bool fragmentMenuVisible = false)
         {
+            // The overview may inherit a black frame or a prior scene. The list
+            // fade also needs the chosen background aspect before its UI opens.
+            if (fragmentMenuVisible || IsFragmentBackdrop(currentName))
+                return fallbackAspect > 0f ? fallbackAspect : 16f / 9f;
+
             var aspect = RealTextureAspect(currentName, currentWidth, currentHeight);
             if (aspect > 0f)
             {

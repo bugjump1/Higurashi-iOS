@@ -385,6 +385,9 @@ namespace Higurashi.IOS.Runtime
 
             var previous = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, Mathf.Clamp01(alpha));
+            if (destination.width < content.width - .5f &&
+                PresentationAspectPolicy.IsFragmentBackdrop(texture.name))
+                DrawFragmentBackdropEdges(content, destination, texture);
             GUI.DrawTextureWithTexCoords(destination, texture, source, true);
             GUI.color = previous;
         }
@@ -1494,7 +1497,8 @@ namespace Higurashi.IOS.Runtime
                 previous == null ? 0 : previous.width,
                 previous == null ? 0 : previous.height,
                 _host.LastRealBackgroundAspect,
-                fallback);
+                fallback,
+                fragmentMenuVisible: _host.FragmentChapterVisible || _host.FragmentListVisible);
         }
 
         private void EnsureStyles()

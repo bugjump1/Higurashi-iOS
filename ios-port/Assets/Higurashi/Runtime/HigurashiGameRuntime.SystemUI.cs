@@ -241,7 +241,7 @@ namespace Higurashi.IOS.Runtime
             }
             else if (_host != null && _host.FragmentListVisible)
             {
-                rect = Relative(MenuCanvas(stage), .105f, .833f, .79f, .05f);
+                rect = Relative(stage, .105f, .833f, .79f, .05f);
             }
             else if (GameplayControlsVisible)
             {

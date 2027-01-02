@@ -50,6 +50,19 @@ namespace Higurashi.IOS.Runtime
             GUI.Label(rect, label, _fragmentCaption);
         }
 
+        // Mirror only the outside strips of the purple sky. The complete original
+        // remains centered at its native aspect, with no stretched stars or seams.
+        private static void DrawFragmentBackdropEdges(Rect frame, Rect image, Texture texture)
+        {
+            var side = image.x - frame.x;
+            if (side <= .5f || image.width <= 0f) return;
+            var u = side / image.width;
+            GUI.DrawTextureWithTexCoords(new Rect(frame.x, image.y, side, image.height),
+                texture, new Rect(u, 0f, -u, 1f), true);
+            GUI.DrawTextureWithTexCoords(new Rect(image.xMax, image.y, side, image.height),
+                texture, new Rect(1f, 0f, -u, 1f), true);
+        }
+
         private void DrawFragmentChapterScreen()
         {
             if (_saveLoadVisible)
@@ -58,23 +71,26 @@ namespace Higurashi.IOS.Runtime
                 return;
             }
             EnsureFragmentStyles();
-            var stage = GetContentRect();
-            var canvas = MenuCanvas(stage);
+            var canvas = GetContentRect();
             var h = canvas.height;
             // The overview can follow a black transition. Only the list has a guaranteed
             // progressive background from flow.mg. Fit the original 640x480 art here.
             if (_fragmentOverviewBackdrop == null)
                 _fragmentOverviewBackdrop = _host.GetInterfaceTexture("kakera_back_01");
-            FillRect(stage, new Color(.035f, .01f, .08f));
+            FillRect(canvas, new Color(.035f, .01f, .08f));
             if (_fragmentOverviewBackdrop != null)
-                GUI.DrawTexture(canvas, _fragmentOverviewBackdrop, ScaleMode.ScaleToFit, true);
+            {
+                GetBackgroundGeometry(canvas, _fragmentOverviewBackdrop, out var image, out _);
+                DrawFragmentBackdropEdges(canvas, image, _fragmentOverviewBackdrop);
+                GUI.DrawTexture(image, _fragmentOverviewBackdrop);
+            }
             FillRect(canvas, new Color(.035f, .01f, .08f, .46f));
-            var band = new Rect(stage.x, stage.y + .03f * h, stage.width * .33f, .06f * h);
+            var band = Relative(canvas, 0f, .03f, .33f, .06f);
             GUI.DrawTexture(band, _skin.FragmentHeader);
             _fragmentHeading.fontSize = Mathf.RoundToInt(.032f * h);
             band.x += .02f * h;
             GUI.Label(band, "碎片编织", _fragmentHeading);
-            FragmentCaption(new Rect(stage.xMax - .32f * h, band.y, .3f * h, band.height),
+            FragmentCaption(new Rect(canvas.xMax - .32f * h, band.y, .3f * h, band.height),
                 "EP08　／　祭囃篇", .023f * h, FragmentLilac);
             FragmentCaption(new Rect(canvas.x, canvas.y + .18f * h, canvas.width, .14f * h),
                 "碎 片 之 海", .066f * h, Color.white);
@@ -109,8 +125,15 @@ namespace Higurashi.IOS.Runtime
             }
             EnsureFragmentStyles();
             // flow.mg owns the progressive kakera_back scene and its audio.
-            var canvas = MenuCanvas(GetContentRect());
+            var canvas = GetContentRect();
             var unit = canvas.height / 768f;
+            // Preserve the 1024x768 layout on original backgrounds. On wide screens
+            // distribute four columns across the frame without distorting the cards.
+            var wide = canvas.width > 1.5f * canvas.height;
+            var cardWidth = (wide ? 260f : 240f) * unit;
+            var cardHeight = cardWidth * .625f;
+            var margin = (wide ? 72f : 8f) * unit;
+            var stride = (canvas.width - margin * 2f - cardWidth) / 3f;
             var tutorial = PlayerPrefs.GetInt(FragmentTutorialSeenKey, 0) == 0;
             var blocked = tutorial || _fragment51ContinuationNoticeVisible || _returnTitleSaveFailed;
             var entries = _host.GetVisibleFragments(_runtime.Memory);
@@ -126,8 +149,9 @@ namespace Higurashi.IOS.Runtime
                 {
                     var entry = entries[first + i];
                     if (entry == selected) onPage = true;
-                    var card = new Rect(canvas.x + (8f + i % 4 * 256f) * unit,
-                        canvas.y + (149f + i / 4 * 176f) * unit, 240f * unit, 150f * unit);
+                    var card = new Rect(canvas.x + margin + i % 4 * stride,
+                        canvas.y + (224f + i / 4 * 176f) * unit - cardHeight * .5f,
+                        cardWidth, cardHeight);
                     if (DrawFragmentEntry(card, entry)) return;
                 }
                 if (!onPage) selected = null;
@@ -135,12 +159,12 @@ namespace Higurashi.IOS.Runtime
                 _fragmentCaption.fontSize = Mathf.RoundToInt(31f * unit);
                 _fragmentCaption.normal.textColor = Color.white;
                 DrawShadowLabel(new Rect(canvas.x + 122f * unit, canvas.y + 31f * unit,
-                    780f * unit, 96f * unit), title, _fragmentCaption);
+                    canvas.width - 244f * unit, 96f * unit), title, _fragmentCaption);
                 if (DrawFragmentArrow(canvas, -1, page > 0) ||
                     DrawFragmentArrow(canvas, 1, page + 1 < pages)) return;
 
                 var info = new Rect(canvas.x + 17f * unit, canvas.y + 492f * unit,
-                    990f * unit, 146f * unit);
+                    canvas.width - 34f * unit, 146f * unit);
                 DrawFragmentDetails(info, selected);
                 DrawFragmentFooter(canvas, selected, page, pages);
             }
@@ -152,7 +176,7 @@ namespace Higurashi.IOS.Runtime
         private bool DrawFragmentArrow(Rect canvas, int direction, bool enabled)
         {
             var unit = canvas.height / 768f;
-            var area = new Rect(canvas.center.x + (direction * 448f - 39f) * unit,
+            var area = new Rect(canvas.center.x + direction * (canvas.width * .5f - 64f * unit) - 39f * unit,
                 canvas.y + 37f * unit, 78f * unit, 84f * unit);
             var previous = GUI.color;
             GUI.color = enabled ? Color.white : new Color(.7f, .62f, .78f, .35f);
@@ -261,7 +285,9 @@ namespace Higurashi.IOS.Runtime
                 FragmentCaption(area, "轻触碎片查看说明与前置条件", 22f * unit, FragmentLilac);
                 return;
             }
-            var title = new Rect(area.x + 16f * unit, area.y + 7f * unit, 420f * unit, 29f * unit);
+            var columnSplit = area.width * (456f / 990f);
+            var title = new Rect(area.x + 16f * unit, area.y + 7f * unit,
+                columnSplit - 36f * unit, 29f * unit);
             _fragmentHeading.fontSize = Mathf.RoundToInt(19f * unit);
             GUI.Label(title, "碎片说明", _fragmentHeading);
             var description = new Rect(title.x, title.yMax + 3f * unit, title.width, 99f * unit);
@@ -274,11 +300,11 @@ namespace Higurashi.IOS.Runtime
             GUI.Label(description, body, _fragmentBody);
 
             var ids = entry.Prereqs;
-            title.x = area.x + 456f * unit;
+            title.x = area.x + columnSplit;
             var met = 0;
             var columns = ids.Length > 4 ? 2 : 1;
             var rows = (ids.Length + columns - 1) / columns;
-            var width = 522f * unit / columns;
+            var width = (area.width - columnSplit - 12f * unit) / columns;
             var lineHeight = 99f * unit / Mathf.Max(4, rows);
             _fragmentBody.fontSize = Mathf.Max(1, Mathf.RoundToInt(lineHeight * .69f));
             for (var i = 0; i < ids.Length; i++)

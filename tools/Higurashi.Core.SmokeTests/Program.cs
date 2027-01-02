@@ -48,6 +48,7 @@ internal static class Program
             RichTextSizeNormalizeConvertsRelativeToAbsolute,
             PresentationAspectUsesDeclaredCanvasBeforeBackground,
             PresentationModeFollowsBackgroundStyle,
+            FragmentMenusAndFadesFollowBackgroundStyle,
             PresentationAspectFollowsSceneTexture,
             RyukishiSpritePlacementMatchesPcRevert,
             TipsVisibilityMatchesPcTipsData,
@@ -765,6 +766,29 @@ internal static class Program
         Equal(480f * 16f / 9f,
             PresentationAspectPolicy.LogicalCanvasWidthForBackgroundStyle(0));
         Equal(640f, PresentationAspectPolicy.LogicalCanvasWidthForBackgroundStyle(1));
+    }
+
+    private static void FragmentMenusAndFadesFollowBackgroundStyle()
+    {
+        foreach (var style in new[] { 0, 1 })
+        {
+            var expected = style == 1 ? 4f / 3f : 16f / 9f;
+            var previous = style == 1 ? 16f / 9f : 4f / 3f;
+            var configured = PresentationAspectPolicy.AspectForBackgroundStyle(style);
+            Equal(expected, PresentationAspectPolicy.AspectForSceneTextures(
+                "black", 8, 8, null, 0, 0, previous, configured, fragmentMenuVisible: true));
+            for (var i = 1; i <= 6; i++)
+                Equal(expected, PresentationAspectPolicy.AspectForSceneTextures(
+                    "kakera_back_0" + i, 640, 480, "black", 8, 8, previous, configured));
+            // A fragment script is an ordinary story scene once the menu is gone.
+            Equal(previous, PresentationAspectPolicy.AspectForSceneTextures(
+                "background/ji1", style == 1 ? 1920 : 1440, 1080,
+                "kakera_back_01", 640, 480, expected, configured));
+        }
+        Equal(true, PresentationAspectPolicy.IsFragmentBackdrop("KAKERA_BACK_04"));
+        foreach (var name in new[] { null, "", "black", "kakera_back_00", "kakera_back_07",
+                     "kakera_back_010", "_kakera01", "kakera_back_01_mask" })
+            Equal(false, PresentationAspectPolicy.IsFragmentBackdrop(name));
     }
 
     private static void PresentationAspectFollowsSceneTexture()
