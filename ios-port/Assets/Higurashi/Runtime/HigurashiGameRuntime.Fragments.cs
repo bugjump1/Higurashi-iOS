@@ -100,18 +100,17 @@ namespace Higurashi.IOS.Runtime
 
             using (new GuiEnabledScope(GUI.enabled && !_returnTitleSaveFailed))
             {
-                var button = new Rect(canvas.x + .34f * canvas.width, canvas.y + .56f * h,
-                    .32f * canvas.width, .09f * h);
+                var button = Relative(canvas, .34f, .56f, .32f, .09f);
+                var step = button.height + .03f * h;
                 if (FragmentButton(button, "进入碎片列表", true)) EnterFragmentList();
-                button.y += .12f * h;
+                button.y += step;
                 if (FragmentButton(button, "保存与载入"))
                 {
                     _saveLoadVisible = true;
                     SuppressInput();
                 }
-                if (FragmentButton(new Rect(canvas.x + .38f * canvas.width, canvas.y + .85f * h,
-                        .24f * canvas.width, .07f * h), "返回主菜单"))
-                    ReturnFromFragments();
+                button.y += step;
+                if (FragmentButton(button, "返回主菜单")) ReturnFromFragments();
             }
             if (_returnTitleSaveFailed) DrawFragmentSaveFailure(canvas);
         }
