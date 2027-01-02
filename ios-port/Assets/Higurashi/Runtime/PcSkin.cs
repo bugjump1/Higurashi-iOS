@@ -16,6 +16,40 @@ namespace Higurashi.IOS.Runtime
 
         internal readonly Texture2D TitleHighlight, CenterTitleHighlight, GuideLine, GuideDiamond, OptionRow;
 
+        // Early titles only. The menu veil and the softer shadow behind each
+        // caption use distinct falloffs so the scenery remains visible between rows.
+        private Texture2D _earlyTitleShade, _earlyTitleShadow, _earlyTitleHighlight;
+        internal Texture2D EarlyTitleShade => _earlyTitleShade ?? (_earlyTitleShade =
+            Paint(257, 193, (x, y) =>
+            {
+                var dx = (x - 128f) / 128f;
+                var dy = (y - 96f) / 96f;
+                var radius = Mathf.Sqrt(dx * dx + dy * dy / 1.44f);
+                var falloff = radius < .38f ? Mathf.Lerp(1f, .97f, radius / .38f)
+                    : radius < .61f ? Mathf.Lerp(.97f, .68f, (radius - .38f) / .23f)
+                    : radius < .81f ? Mathf.Lerp(.68f, .24f, (radius - .61f) / .20f)
+                    : Mathf.Lerp(.24f, 0f, (radius - .81f) / .19f);
+                return Rgb(0x100502, .42f * falloff * Mathf.Clamp01((1f - Mathf.Abs(dy)) / .32f));
+            }));
+
+        internal Texture2D EarlyTitleShadow => _earlyTitleShadow ?? (_earlyTitleShadow =
+            Paint(129, 41, (x, y) =>
+            {
+                var dx = Mathf.Max(0f, Mathf.Abs(x - 64f) - 32f) / 32f;
+                var dy = (y - 20f) / 20f;
+                var fade = Mathf.Clamp01(1f - dx * dx - dy * dy);
+                return Rgb(0x0c0301, .38f * fade * fade);
+            }));
+
+        internal Texture2D EarlyTitleHighlight => _earlyTitleHighlight ?? (_earlyTitleHighlight =
+            Paint(257, 1, (x, y) =>
+            {
+                var t = Mathf.Min(x, 256 - x) / 256f;
+                return t < .36f
+                    ? Color.Lerp(Rgb(0xd90000, 0f), Rgb(0xeb0000, .93f), t / .36f)
+                    : Color.Lerp(Rgb(0xeb0000, .93f), Rgb(0xed0000), (t - .36f) / .14f);
+            }));
+
         // Generated on the first visit to EP08's fragment browser only.
         private Texture2D _fragmentButton, _fragmentGlow, _fragmentPrevious, _fragmentNext;
         internal Texture2D FragmentButton => _fragmentButton ?? (_fragmentButton =
@@ -41,6 +75,7 @@ namespace Higurashi.IOS.Runtime
         internal readonly Texture2D Ribbon, RibbonHover, Chapter;
 
         internal readonly Texture2D ImportFill, ScrollThumb;
+        internal readonly Texture2D Hud, HudActive, LatestSlot, Notice, NoticeError;
 
         public PcSkin()
         {
@@ -71,10 +106,16 @@ namespace Higurashi.IOS.Runtime
             Hover = ButtonFace(Rgb(0xee0000));
             Pressed = Rounded(128, 48, 14, 2, Rgb(0xeeeeee), t => Rgb(0xed3535));
             Panel = Gradient(Rgb(0x080808, .86f), Rgb(0x171010, .82f), Rgb(0x9c0000, .80f), .4f);
-            Header = Gradient(Rgb(0xfa0000), Rgb(0x6d0909), Rgb(0x090707), .6f);
-            FragmentHeader = Gradient(Rgb(0x75479c), Rgb(0x392852), Rgb(0x100a20), .6f);
+            Hud = Rounded(128, 48, 9, 1, Rgb(0xffffff, .48f), t => Rgb(0x090609, .57f));
+            HudActive = Rounded(128, 48, 9, 1, Rgb(0xffc4b6, .82f),
+                t => Color.Lerp(Rgb(0x960a11, .86f), Rgb(0x41070b, .78f), t));
+            Header = Gradient(Rgb(0xfa0000), Rgb(0x700909, .82f), Rgb(0x210506, 0f), .51f);
+            FragmentHeader = Gradient(Rgb(0x75479c), Rgb(0x392852, .86f), Rgb(0x100a20, 0f), .51f);
+            Notice = Gradient(Rgb(0x210506, 0f), Rgb(0x430609, .87f), Rgb(0x87090c), .32f);
+            NoticeError = Gradient(Rgb(0x210506, 0f), Rgb(0x86080a, .94f), Rgb(0xeb0909), .32f);
+            LatestSlot = Gradient(Rgb(0x961316, .9f), Rgb(0x371115, .84f), Rgb(0x12080a, .79f), .48f);
             Slot = Gradient(Rgb(0x681317, .80f), Rgb(0x241214, .82f), Rgb(0x090809, .77f), .48f);
-            EmptySlot = Paint(1, 1, (x, y) => Rgb(0x32282b, .82f));
+            EmptySlot = Paint(1, 1, (x, y) => Rgb(0x1b171a, .95f));
             Track = Paint(1, 10, (x, y) => y == 0 || y == 9 ? Rgb(0xcccccc) : Rgb(0x080808));
             Fill = Paint(1, 10, (x, y) => y == 0 || y == 9 ? Rgb(0xff9999) : Rgb(0xce1616));
             Thumb = Rounded(24, 28, 5, 2, Rgb(0xee1111), t => Rgb(0xeeeeee));

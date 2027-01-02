@@ -7,6 +7,8 @@ namespace Higurashi.IOS.Runtime
 {
     public sealed partial class HigurashiGameRuntime
     {
+        private GUIStyle _hudStyle;
+
         private void DrawMessageWindow()
         {
             var content = GetContentRect();
@@ -141,15 +143,17 @@ namespace Higurashi.IOS.Runtime
             public HudLayout(Rect stage, float messageTop)
             {
                 _stage = stage;
-                _railTop = Mathf.Clamp(messageTop - .335f * stage.height,
-                    stage.y + .11f * stage.height, stage.y + .39f * stage.height);
+                _railTop = Mathf.Clamp(messageTop - .305f * stage.height,
+                    stage.y + .11f * stage.height, stage.y + .42f * stage.height);
             }
 
-            public Rect Rail(int row) => new Rect(_stage.x + .865f * _stage.width,
-                _railTop + row * .0825f * _stage.height, .12f * _stage.width, .0675f * _stage.height);
+            // Leave invisible padding around each face. Both input paths use the full
+            // hit box, with the original target height even on a short phone screen.
+            public Rect Rail(int row) => new Rect(_stage.x + .893f * _stage.width,
+                _railTop + row * .0725f * _stage.height, .099f * _stage.width, .0675f * _stage.height);
 
-            public Rect Quick(int index) => new Rect(_stage.x + (.695f + index * .15f) * _stage.width,
-                _stage.y + .025f * _stage.height, .14f * _stage.width, .065f * _stage.height);
+            public Rect Quick(int index) => new Rect(_stage.x + (.749f + index * .124f) * _stage.width,
+                _stage.y + .0185f * _stage.height, .119f * _stage.width, .065f * _stage.height);
         }
 
         private HudLayout GetHudLayout()
@@ -244,7 +248,10 @@ namespace Higurashi.IOS.Runtime
 
         private bool HudButton(Rect rect, string text, bool suppressForFastStop, bool selected = false)
         {
-            return SurfaceButton(rect, text, rect.height * .39f, selected) && !suppressForFastStop;
+            var face = Relative(rect, .065f, .1f, .87f, .8f);
+            GUI.DrawTexture(face, selected ? _skin.HudActive : _skin.Hud);
+            _hudStyle.fontSize = Mathf.Max(1, Mathf.RoundToInt(face.height * .42f));
+            return GUI.Button(rect, text, _hudStyle) && !suppressForFastStop;
         }
     }
 }

@@ -27,7 +27,7 @@ namespace Higurashi.IOS.Runtime
 
         private void CreateMenuStyles()
         {
-            _centerTitleBandStyle = TitleBandStyle(_skin.CenterTitleHighlight);
+            _centerTitleBandStyle = null;
             _titleBandStyle = TitleBandStyle(_skin.TitleHighlight);
             _titleBandLabel = MakeStyle(1, TextAnchor.MiddleRight, FontStyle.Bold, Color.white);
             _guideActionStyle = MakeStyle(1, TextAnchor.MiddleRight, FontStyle.Normal,
@@ -74,6 +74,10 @@ namespace Higurashi.IOS.Runtime
             var canvas = MenuCanvas(stage);
             var late = HigurashiActiveChapter.Profile.EpisodeNumber >= 5;
             var extras = IsTipsMenuUnlocked;
+            if (!late)
+            {
+                DrawEarlyTitleShade(canvas, extras);
+            }
             var row = 0;
             var titleReady = _host.IsTitleInputReady;
             if (TitleButton(canvas, late, row++, "开 始 游 戏") && titleReady)
@@ -112,6 +116,20 @@ namespace Higurashi.IOS.Runtime
             return new Rect(stage.center.x - width * .5f, stage.center.y - height * .5f, width, height);
         }
 
+        private void DrawEarlyTitleShade(Rect canvas, bool extras)
+        {
+            GUI.DrawTexture(Relative(canvas, .245f, .498f, .51f, extras ? .502f : .423f),
+                _skin.EarlyTitleShade);
+
+            // Extend only the painted highlight. GUI.Button and the five-tap
+            // credit keep their separate input rectangles, including at 4:3.
+            if (_centerTitleBandStyle == null)
+                _centerTitleBandStyle = TitleBandStyle(_skin.EarlyTitleHighlight);
+            var extension = Mathf.RoundToInt(canvas.width * (.63f - .30f) * .5f);
+            var overflow = _centerTitleBandStyle.overflow;
+            overflow.left = overflow.right = extension;
+        }
+
         private bool TitleButton(Rect canvas, bool late, int row, string label)
         {
             var h = canvas.height;
@@ -123,8 +141,10 @@ namespace Higurashi.IOS.Runtime
             var clicked = GUI.Button(band, GUIContent.none, late ? _titleBandStyle : _centerTitleBandStyle);
             if (late) band.width -= canvas.width * .005f;
             _titleBandLabel.alignment = late ? TextAnchor.MiddleRight : TextAnchor.MiddleCenter;
-            _titleBandLabel.fontSize = Mathf.RoundToInt(h * .0265f);
-            DrawOutlinedLabel(band, label, _titleBandLabel);
+            _titleBandLabel.fontSize = Mathf.RoundToInt(h * (late ? .0265f : .03f));
+            if (!late)
+                GUI.DrawTexture(Relative(band, .16f, .02f, .68f, 1f), _skin.EarlyTitleShadow);
+            DrawOutlinedLabel(band, label, _titleBandLabel, late ? 1f : 1.12f);
             return clicked;
         }
 

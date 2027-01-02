@@ -11,6 +11,7 @@ namespace Higurashi.IOS.Runtime
         private enum ToastKind { Status, Success, Error }
 
         private ToastKind _toastKind;
+        private GUIStyle _headerNoticeStyle;
         private GUIStyle _scrollTrack;
         private GUIStyle _scrollThumb;
         private GUIStyle _systemText;
@@ -47,6 +48,7 @@ namespace Higurashi.IOS.Runtime
             _toastStyle = MakeStyle(GetGuiSafeArea().height * .025f, TextAnchor.MiddleCenter, FontStyle.Bold, Color.white);
             _toastStyle.wordWrap = true;
             _toastStyle.richText = false;
+            _headerNoticeStyle = new GUIStyle(_toastStyle) { wordWrap = true, richText = false };
         }
 
         // The text surface and the slider have separate hit areas. A drag starting
@@ -206,19 +208,34 @@ namespace Higurashi.IOS.Runtime
             _toastUntil = Time.unscaledTime + 2.4f;
         }
 
+        private void DrawHeaderNotice(Rect stage)
+        {
+            var h = stage.height;
+            var size = .024f * h;
+            _headerNoticeStyle.fontSize = Mathf.RoundToInt(size);
+            var measured = _headerNoticeStyle.CalcSize(new GUIContent(_toast)).x;
+            var width = Mathf.Clamp(measured + .18f * h, .33f * stage.width, .64f * stage.width);
+            var band = new Rect(stage.xMax - width, stage.y + .03f * h, width, .06f * h);
+            GUI.DrawTexture(band, _toastKind == ToastKind.Error ? _skin.NoticeError : _skin.Notice);
+            var area = new Rect(band.x + .13f * h, band.y, width - .15f * h, band.height);
+            FitContent(_headerNoticeStyle, _toast, area, size);
+            GUI.Label(area, _toast, _headerNoticeStyle);
+        }
+
         private void DrawToast()
         {
             if (string.IsNullOrEmpty(_toast) || Time.unscaledTime >= _toastUntil) return;
             var stage = _host == null ? GetGuiSafeArea() : GetContentRect();
+            if (_saveLoadVisible || _settingsVisible)
+            {
+                DrawHeaderNotice(stage);
+                return;
+            }
             var h = stage.height;
             var width = Mathf.Min(stage.width * .82f, .84f * h);
             // Keep the notification within the fitted picture, off all interactive rows.
             var rect = new Rect(stage.center.x - width / 2f, stage.y + .106f * h, width, .072f * h);
-            if (_saveLoadVisible || _settingsVisible)
-            {
-                rect = Relative(stage, .355f, .017f, .62f, .078f);
-            }
-            else if (_host != null && _host.TipsListVisible)
+            if (_host != null && _host.TipsListVisible)
             {
                 rect = Relative(stage, .05f, .835f, .90f, .04f);
             }

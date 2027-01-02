@@ -13,9 +13,23 @@ namespace Higurashi.IOS.Runtime
         private GUIStyle _percentStyle;
         private GUIStyle _sampleStyle;
         private GUIStyle _emptySlotStyle;
+        private GUIStyle _specialSlotStyle;
+
+        private GUIStyle OverlayButtonStyle(FontStyle weight)
+        {
+            var style = MakeStyle(1, TextAnchor.MiddleCenter, weight, Color.white);
+            style.padding = new RectOffset(0, 0, 0, 0);
+            style.wordWrap = false;
+            style.clipping = TextClipping.Clip;
+            style.hover.textColor = style.active.textColor = style.focused.textColor = Color.white;
+            style.active.background = _skin.CenterTitleHighlight;
+            return style;
+        }
 
         private void CreateControlStyles()
         {
+            _hudStyle = OverlayButtonStyle(FontStyle.Bold);
+            _specialSlotStyle = OverlayButtonStyle(FontStyle.Normal);
             _surfaceStyle = new GUIStyle(_pcSmallButtonStyle)
             {
                 padding = new RectOffset(4, 4, 0, 0),
@@ -221,8 +235,8 @@ namespace Higurashi.IOS.Runtime
                 DrawSaveSlot(slot, rect);
             }
 
-            DrawSpecialSaveRow(panel, panel.y + .73f * h, "快速存档", 101);
-            DrawSpecialSaveRow(panel, panel.y + .81f * h, "自动存档", 201);
+            DrawSpecialSaveRow(panel, panel.y + .73f * h, "快速存档", 101, cellHeight / 100f);
+            DrawSpecialSaveRow(panel, panel.y + .81f * h, "自动存档", 201, cellHeight / 100f);
 
             if (SurfaceButton(new Rect(panel.x + .39f * panel.width, panel.y + .90f * h,
                     .22f * panel.width, .08f * h), "关闭", h * .03f))
@@ -232,23 +246,29 @@ namespace Higurashi.IOS.Runtime
             }
         }
 
-        private void DrawSpecialSaveRow(Rect panel, float y, string label, int firstSlot)
+        private void DrawSpecialSaveRow(Rect panel, float y, string label, int firstSlot, float scale)
         {
             var row = new Rect(panel.x + .03f * panel.width, y, .94f * panel.width, panel.height * .07f);
-            DrawRowLabel(row, label);
+            var labelWidth = panel.height * .15f;
+            var heading = new Rect(row.x, row.y, labelWidth, row.height);
+            GUI.DrawTexture(heading, _skin.OptionRow);
+            heading.x += .01f * panel.height;
+            GUI.Label(heading, label, _menuAccentStyle);
             var gap = .02f * panel.height;
-            var x = row.x + panel.height * .15f;
+            var x = row.x + labelWidth;
             var width = (row.xMax - x - gap * 2f) / 3f;
+            _specialSlotStyle.fontSize = Mathf.RoundToInt(panel.height * .022f);
             for (var index = 0; index < 3; index++)
             {
                 var slot = firstSlot + index;
                 var info = ReadSaveSlotInfo(slot);
                 var text = (index + 1).ToString("00", CultureInfo.InvariantCulture) + "　" +
                            (info == null ? "— 无存档 —" : info.Timestamp.ToString("MM-dd HH:mm"));
+                var card = new Rect(x + index * (width + gap), y, width, row.height);
+                DrawSlotBackground(card, info != null, false, scale);
                 using (new GuiEnabledScope(info != null))
                 {
-                    if (SurfaceButton(new Rect(x + index * (width + gap), y + row.height * .08f,
-                            width, row.height * .84f), text, panel.height * .0235f))
+                    if (GUI.Button(card, text, _specialSlotStyle))
                     {
                         LoadGame(slot);
                         SuppressInput();
@@ -257,21 +277,26 @@ namespace Higurashi.IOS.Runtime
             }
         }
 
-        private void DrawSaveSlot(int slot, Rect rect)
+        private void DrawSlotBackground(Rect rect, bool occupied, bool latest, float scale)
         {
-            var scale = rect.height / 100f;
-            var info = ReadSaveSlotInfo(slot);
-            if (info == null)
+            if (!occupied)
             {
                 FillRect(rect, new Color(.56f, .38f, .40f, .48f));
                 GUI.DrawTexture(Inset(rect, Mathf.Max(1f, scale)), _skin.EmptySlot);
             }
             else
             {
-                GUI.DrawTexture(rect, _skin.Slot);
+                GUI.DrawTexture(rect, latest ? _skin.LatestSlot : _skin.Slot);
             }
-            FillRect(new Rect(rect.x, rect.y, 4f * scale, rect.height), info == null
-                ? new Color(.46f, .31f, .31f) : new Color(.73f, .21f, .21f));
+            FillRect(new Rect(rect.x, rect.y, 4f * scale, rect.height), occupied
+                ? new Color(.73f, .21f, .21f) : new Color(.46f, .31f, .31f));
+        }
+
+        private void DrawSaveSlot(int slot, Rect rect)
+        {
+            var scale = rect.height / 100f;
+            var info = ReadSaveSlotInfo(slot);
+            DrawSlotBackground(rect, info != null, slot == LatestSaveSlot, scale);
             var canSave = CanSaveGame() && slot != LatestSaveSlot;
             var buttonWidth = Mathf.Min(82f * scale, rect.width * .16f);
             var buttonGap = 6f * scale;
